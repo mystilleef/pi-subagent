@@ -2,10 +2,19 @@
 
 ## Rules
 
-- **MANDATORY:** Consult `ORIENT.md` before editing/writing code.
-- When practical, only write testable, asynchronous, non-blocking code.
+- **MANDATORY:** Consult `ORIENT.md` before editing or writing code.
+- Write testable, asynchronous, non-blocking code when practical.
 - After edits: run `bun check`.
 - After task completion: run `bun verify`.
+
+### Directives
+
+- Confirm and verify, don't assume.
+- Address and fix root causes, not symptoms.
+- Forbid purely theoretical and practically infeasible solutions.
+- Update the project holistically:
+  - Reuse, extend or evolve existing abstractions to fit project goals natively.
+  - Avoid ad-hoc patches, duplication, and unrelated edits.
 
 ### Testing
 
@@ -13,12 +22,13 @@
 
 ### Commit
 
-- **Never** stage or commit `*-proposal.md` files.
-- **Never** stage or commit `code-review-report.yaml`.
+**Never** stage, commit, or add the following files to `.gitignore`:
 
-## Gotchas
-
-- Never commit or track `proposals/`.
+- `code-review-report.*`
+- `*-proposal.md`
+- `*-diagnosis.md`
+- `EXPLORATION.md`
+- `TODO.md`
 
 ## Commands
 
@@ -28,7 +38,7 @@
 
 ### Constraints
 
-Run scripts exactly as named. **Never** expand internals or pipe `bun`
+Run scripts by their exact names. **Never** expand internals or pipe `bun`
 commands—redirect output to a file first, then inspect:
 
 ```sh
@@ -36,9 +46,11 @@ commands—redirect output to a file first, then inspect:
 bun test 2>&1 | head -n 10
 bun test | tail -n 10
 
-# Approved
-bun test > tmp.txt && cat tmp.txt | head -n 10
-bun verify
+# Approved — narrowest first, exit code visible
+bun test test/core/math.test.ts > tmp.txt 2>&1; echo "exit $?"
+bun test > tmp.txt 2>&1; echo "exit $?"
+bun verify > tmp.txt 2>&1; echo "exit $?"
+tail -n 20 tmp.txt
 ```
 
 ## Workflow
