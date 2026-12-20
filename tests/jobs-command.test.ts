@@ -29,6 +29,27 @@ beforeEach(() => {
   resetUsageLedger();
 });
 
+function makeLiveCommandContext() {
+  const notices: string[] = [];
+  const customCalls: { options: unknown }[] = [];
+  const ctx = {
+    cwd: "/tmp",
+    hasUI: true,
+    ui: {
+      notify: (msg: string): void => {
+        notices.push(msg);
+      },
+      custom: async (
+        _factory: unknown,
+        customOptions?: unknown,
+      ): Promise<void> => {
+        customCalls.push({ options: customOptions });
+      },
+    },
+  } as unknown as Parameters<typeof jobsCommandHandler>[0];
+  return { ctx, notices, customCalls };
+}
+
 test.each([
   { name: "/jobs empty board shows no-jobs message", args: "" },
   { name: "/jobs ignores arguments", args: "some garbage args" },
@@ -39,6 +60,54 @@ test.each([
     row.args,
   );
   expect(notices).toEqual(["No /run jobs in this session."]);
+});
+
+describe("jobs live routing", () => {
+  test.each(["live", " live ", "\tlive\n"])(
+    "/jobs opens the latest-batch inspector for trimmed argument %p",
+    async (args) => {
+      createProgressState("live-route-job", "live-agent", "task", "inst");
+      const { ctx, notices, customCalls } = makeLiveCommandContext();
+      await jobsCommandHandler(ctx, args);
+      expect(notices).toEqual([]);
+      expect(customCalls).toEqual([
+        {
+          options: {
+            overlay: true,
+            overlayOptions: { width: "100%", maxHeight: "80%" },
+          },
+        },
+      ]);
+    },
+  );
+
+  test("/jobs live notifies and stays closed before any batch", async () => {
+    const { ctx, notices, customCalls } = makeLiveCommandContext();
+    await jobsCommandHandler(ctx, "live");
+    expect(customCalls).toEqual([]);
+    expect(notices).toEqual(["No /run jobs in this session."]);
+  });
+
+  test.each(["", "live!", "LIVE", "live now", "another live"])(
+    "/jobs keeps the board for non-live argument %p",
+    async (args) => {
+      createProgressState("board-route-job", "board-agent", "do task", "inst");
+      registerRunJob({
+        requestId: "board-route-job",
+        agentName: "board-agent",
+        instanceName: "inst",
+        controller: new AbortController(),
+        startedAt: Date.now(),
+      });
+      const notices: string[] = [];
+      await jobsCommandHandler(
+        makeCommandContext((msg) => notices.push(msg)),
+        args,
+      );
+      expect(notices).toHaveLength(1);
+      expect(notices[0]).toContain("board-agent");
+    },
+  );
 });
 
 test("/jobs shows active running jobs", async () => {

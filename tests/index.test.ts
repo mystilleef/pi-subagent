@@ -1,4 +1,4 @@
-import { describe, expect, spyOn, test } from "bun:test";
+import { describe, expect, jest, spyOn, test } from "bun:test";
 import type {
   ExtensionCommandContext,
   ExtensionContext,
@@ -16,7 +16,9 @@ import {
   queryRootRunUsage,
   querySessionUsage,
 } from "../src/orchestration/usage-ledger.js";
+import { createProgressState } from "../src/progress/progress-state.js";
 import type { UsageInstanceNode } from "../src/shared/types.js";
+import { makeInspectorContext } from "./fixtures.js";
 import {
   emitSessionShutdown,
   emitSessionStart,
@@ -29,9 +31,10 @@ import {
   waitForRunJobCount,
   waitForRunJobsCleared,
   waitForSentMessageCount,
+  withEnv,
 } from "./helpers.js";
 
-setupHooks();
+const hooks = setupHooks();
 
 /**
  * Event-driven completion signal for fire-and-forget root runs: resolves when
@@ -229,7 +232,7 @@ describe("index.ts", () => {
         "cancel-subagent",
         "Cancel active /run subagents: /cancel-subagent [requestId|all]",
       ],
-      ["jobs", "List all /run jobs and their statuses: /jobs"],
+      ["jobs", "List all /run jobs and their statuses: /jobs [live]"],
       [
         "stats",
         "Show subagent usage statistics: /stats [requestId|instanceName]",
@@ -238,6 +241,282 @@ describe("index.ts", () => {
       const { tool } = await setupTest();
       expect(tool.registeredCommands.get(name)?.description).toBe(description);
     });
+  });
+
+  describe("PI_SUBAGENT_JOBS_KEY shortcut registration", () => {
+    test.each([
+      { name: "unset", value: undefined },
+      { name: "empty", value: "" },
+      { name: "whitespace-only", value: " \t\n " },
+    ])(
+      "registers no shortcut when PI_SUBAGENT_JOBS_KEY is $name",
+      async (row) => {
+        const { tool } = await withEnv(
+          { PI_SUBAGENT_JOBS_KEY: row.value },
+          async () => setupTest(),
+        );
+        expect(tool.registeredShortcuts.size).toBe(0);
+      },
+    );
+
+    test.each([
+      { name: "valid", value: "alt+j", registered: "alt+j" },
+      {
+        name: "padded valid",
+        value: "  ctrl+shift+j \t",
+        registered: "ctrl+shift+j",
+      },
+      { name: "misspelled", value: "alt-j", registered: "alt-j" },
+    ])(
+      "registers the trimmed $name key with the exact description",
+      async (row) => {
+        const { tool } = await withEnv(
+          { PI_SUBAGENT_JOBS_KEY: row.value },
+          async () => setupTest(),
+        );
+        expect([...tool.registeredShortcuts.keys()]).toEqual([row.registered]);
+        const shortcut = tool.registeredShortcuts.get(row.registered);
+        expect(shortcut?.description).toBe("Toggle subagent jobs inspector");
+        expect(typeof shortcut?.handler).toBe("function");
+      },
+    );
+
+    test("shortcut handler opens the inspector and closes on its user key", async () => {
+      const { tool } = await withEnv(
+        { PI_SUBAGENT_JOBS_KEY: "alt+j" },
+        async () => setupTest(),
+      );
+      createProgressState(
+        "shortcut-job",
+        "scout",
+        "inspect parser",
+        "swift-otter",
+      );
+      const shortcut = tool.registeredShortcuts.get("alt+j");
+      if (!shortcut) throw new Error("shortcut was not registered");
+      const fixture = makeInspectorContext();
+
+      const opening = Promise.resolve(shortcut.handler(fixture.ctx));
+      fixture.component().handleInput("\x1bj");
+      await opening;
+      expect(fixture.isClosed()).toBe(true);
+
+      const reopening = Promise.resolve(shortcut.handler(fixture.ctx));
+      expect(fixture.isClosed()).toBe(false);
+      fixture.component().handleInput("\x1bj");
+      await reopening;
+
+      expect(fixture.notices).toEqual([]);
+      expect(fixture.customCalls).toHaveLength(2);
+      expect(fixture.isClosed()).toBe(true);
+    });
+
+    test("teardown closes an abandoned inspector so later opens still work", async () => {
+      const { tool } = await withEnv(
+        { PI_SUBAGENT_JOBS_KEY: "alt+j" },
+        async () => setupTest(),
+      );
+      createProgressState(
+        "abandoned-job",
+        "scout",
+        "inspect parser",
+        "swift-otter",
+      );
+      const shortcut = tool.registeredShortcuts.get("alt+j");
+      if (!shortcut) throw new Error("shortcut was not registered");
+      const fixture = makeInspectorContext();
+
+      // A case that fails before its own close leaves the overlay focused and
+      // the inspector's open guard held.
+      const abandoned = Promise.resolve(shortcut.handler(fixture.ctx));
+      expect(fixture.customCalls).toHaveLength(1);
+      expect(fixture.isClosed()).toBe(false);
+
+      await hooks.teardown();
+      await abandoned;
+      expect(fixture.isClosed()).toBe(true);
+
+      // The guard released, so a later open reaches the UI instead of being
+      // silently dropped.
+      createProgressState(
+        "reopened-job",
+        "scout",
+        "inspect parser",
+        "swift-otter",
+      );
+      const reopened = Promise.resolve(shortcut.handler(fixture.ctx));
+      expect(fixture.customCalls).toHaveLength(2);
+      fixture.component().handleInput("\x1bj");
+      await reopened;
+      expect(fixture.isClosed()).toBe(true);
+    });
+
+    test("/jobs live opens the inspector with the trimmed user key", async () => {
+      const { tool } = await withEnv(
+        { PI_SUBAGENT_JOBS_KEY: "  alt+j  " },
+        async () => setupTest(),
+      );
+      createProgressState(
+        "command-live-job",
+        "review",
+        "check tests",
+        "bold-owl",
+      );
+      const jobsCommand = tool.registeredCommands.get("jobs");
+      if (!jobsCommand) throw new Error("jobs command was not registered");
+      const fixture = makeInspectorContext();
+
+      const opening = Promise.resolve(jobsCommand.handler("live", fixture.ctx));
+      fixture.component().handleInput("\x1bj");
+      await opening;
+
+      expect(fixture.notices).toEqual([]);
+      expect(fixture.isClosed()).toBe(true);
+    });
+  });
+
+  describe("jobs line registration", () => {
+    test("installs one subagent-jobs widget per session_start at the default aboveEditor placement", async () => {
+      const { tool, cwd } = await setupTest();
+      const fixture = makeInspectorContext();
+      await emitSessionStart(tool, cwd, { ctx: fixture.ctx });
+      await emitSessionStart(tool, cwd, { reason: "reload", ctx: fixture.ctx });
+      expect(fixture.widgetCalls).toHaveLength(2);
+      expect(fixture.widgetCalls.map((call) => call.key)).toEqual([
+        "subagent-jobs",
+        "subagent-jobs",
+      ]);
+      for (const call of fixture.widgetCalls) {
+        expect(typeof call.content).toBe("function");
+        expect(call.options?.placement ?? "aboveEditor").toBe("aboveEditor");
+      }
+    });
+
+    test.each([
+      { name: "unset", value: undefined },
+      { name: "empty", value: "" },
+      { name: "nonzero", value: "1" },
+      { name: "false", value: "false" },
+      { name: "double zero", value: "00" },
+      { name: "padded zero", value: " 0 " },
+    ])(
+      "installs the widget when PI_SUBAGENT_JOBS_WIDGET is $name",
+      async (row) => {
+        await withEnv({ PI_SUBAGENT_JOBS_WIDGET: row.value }, async () => {
+          const { tool, cwd } = await setupTest();
+          const fixture = makeInspectorContext();
+          await emitSessionStart(tool, cwd, { ctx: fixture.ctx });
+          expect(fixture.widgetCalls).toHaveLength(1);
+        });
+      },
+    );
+
+    test("PI_SUBAGENT_JOBS_WIDGET=0 disables only the line", async () => {
+      await withEnv(
+        { PI_SUBAGENT_JOBS_WIDGET: "0", PI_SUBAGENT_JOBS_KEY: "alt+j" },
+        async () => {
+          const { tool, cwd } = await setupTest();
+          const fixture = makeInspectorContext();
+          await emitSessionStart(tool, cwd, { ctx: fixture.ctx });
+          expect(fixture.widgetCalls).toEqual([]);
+
+          createProgressState(
+            "optout-job",
+            "scout",
+            "inspect parser",
+            "swift-otter",
+          );
+          const jobs = tool.registeredCommands.get("jobs");
+          if (!jobs) throw new Error("jobs command was not registered");
+          const byCommand = Promise.resolve(jobs.handler("live", fixture.ctx));
+          fixture.component().handleInput("\x1bj");
+          await byCommand;
+          expect(fixture.notices).toEqual([]);
+          expect(fixture.customCalls).toHaveLength(1);
+
+          const shortcut = tool.registeredShortcuts.get("alt+j");
+          if (!shortcut) throw new Error("shortcut was not registered");
+          const byKey = Promise.resolve(shortcut.handler(fixture.ctx));
+          fixture.component().handleInput("\x1bj");
+          await byKey;
+          expect(fixture.notices).toEqual([]);
+          expect(fixture.customCalls).toHaveLength(2);
+        },
+      );
+    });
+
+    test("installs no widget and raises no error without UI", async () => {
+      const { tool, cwd } = await setupTest();
+      const headlessUi = makeInspectorContext({ hasUI: false });
+      const headlessContexts: ExtensionContext[] = [
+        makeBareCtx(cwd),
+        {
+          ...makeBareCtx(cwd),
+          sessionManager: { getEntries: () => [], getBranch: () => [] },
+        } as unknown as ExtensionContext,
+        headlessUi.ctx,
+      ];
+      for (const ctx of headlessContexts) {
+        await emitSessionStart(tool, cwd, { ctx });
+      }
+      expect(headlessUi.widgetCalls).toEqual([]);
+      expect(headlessUi.notices).toEqual([]);
+    });
+
+    test("opens the inspector through /jobs live and the user key while the line stays hidden", async () => {
+      await withEnv({ PI_SUBAGENT_JOBS_KEY: "alt+j" }, async () => {
+        const { tool, cwd } = await setupTest();
+        const fixture = makeInspectorContext();
+        await emitSessionStart(tool, cwd, { ctx: fixture.ctx });
+        jest.setSystemTime(1000);
+        createProgressState(
+          "entry-job",
+          "scout",
+          "inspect parser",
+          "swift-otter",
+        );
+        jest.setSystemTime(2000);
+        expect(fixture.buildWidget("subagent-jobs").render(80)).toEqual([]);
+
+        const jobs = tool.registeredCommands.get("jobs");
+        if (!jobs) throw new Error("jobs command was not registered");
+        const byCommand = Promise.resolve(jobs.handler("live", fixture.ctx));
+        fixture.component().handleInput("\x1bj");
+        await byCommand;
+        expect(fixture.notices).toEqual([]);
+        expect(fixture.customCalls).toHaveLength(1);
+
+        const shortcut = tool.registeredShortcuts.get("alt+j");
+        if (!shortcut) throw new Error("shortcut was not registered");
+        const byKey = Promise.resolve(shortcut.handler(fixture.ctx));
+        fixture.component().handleInput("\x1bj");
+        await byKey;
+        expect(fixture.notices).toEqual([]);
+        expect(fixture.customCalls).toHaveLength(2);
+      });
+    });
+  });
+
+  describe("getJobsArgumentCompletions", () => {
+    test.each(["", "l", "li", "liv", "live"])(
+      "offers live for prefix %p",
+      async (prefix) => {
+        const { tool } = await setupTest();
+        const jobsCommand = tool.registeredCommands.get("jobs");
+        expect(await jobsCommand?.getArgumentCompletions?.(prefix)).toEqual([
+          { value: "live", label: "live" },
+        ]);
+      },
+    );
+
+    test.each(["x", "evi", "lives", "live ", "LIVE"])(
+      "offers nothing for non-prefix %p",
+      async (prefix) => {
+        const { tool } = await setupTest();
+        const jobsCommand = tool.registeredCommands.get("jobs");
+        expect(await jobsCommand?.getArgumentCompletions?.(prefix)).toEqual([]);
+      },
+    );
   });
 
   describe("stats command handler", () => {

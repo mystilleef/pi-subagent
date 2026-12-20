@@ -1,7 +1,10 @@
 import type { Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
 import type { MarkdownTheme } from "@earendil-works/pi-tui";
 import type { DisplayPiece } from "../progress/display-pieces.js";
-import { SEGMENT_SEPARATOR } from "../progress/progress-format.js";
+import {
+  formatStatusCount,
+  SEGMENT_SEPARATOR,
+} from "../progress/progress-format.js";
 import {
   type ProgressStatus,
   STATUS_BG,
@@ -49,6 +52,7 @@ const ROLE_STYLES = {
   tallyDelimiter: { color: "dim" },
   output: { color: "toolOutput" },
   error: { color: "error" },
+  hint: { color: "dim" },
 } as const satisfies Record<string, RoleStyle>;
 
 export type StyleRole = keyof typeof ROLE_STYLES;
@@ -84,6 +88,15 @@ export function styleStatusGlyph(
   status: ProgressStatus,
 ): string {
   return theme.fg(STATUS_COLOR[status], STATUS_ICON[status]);
+}
+
+/** Status glyph and count in its status color, e.g. `✓1`. */
+export function styleStatusCount(
+  theme: SubagentTheme,
+  status: ProgressStatus,
+  count: number,
+): string {
+  return theme.fg(STATUS_COLOR[status], formatStatusCount(status, count));
 }
 
 /** Card background line for a status. */

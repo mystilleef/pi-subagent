@@ -9,8 +9,20 @@ import type {
   ExtensionAPI,
   ExtensionCommandContext,
   ExtensionContext,
+  ExtensionWidgetOptions,
+  Theme,
   ThemeColor,
 } from "@earendil-works/pi-coding-agent";
+import {
+  type Component,
+  KeybindingsManager,
+  type KeyId,
+  type TUI,
+  TUI_KEYBINDINGS,
+  type TuiMode,
+  type TuiMouseEvent,
+  type TuiMouseEventResult,
+} from "@earendil-works/pi-tui";
 import type { AgentConfig, ThinkingLevel } from "../src/agent/agents.js";
 import type { ModelRegistry } from "../src/child/model-resolution.js";
 import type { RuntimeResult } from "../src/child/result-builder.js";
@@ -108,6 +120,8 @@ const ORIGINAL_MAX_DEPTH = process.env.PI_SUBAGENT_MAX_DEPTH;
 const ORIGINAL_DEBUG_ENABLED = process.env.PI_SUBAGENT_DEBUG_ENABLED;
 const ORIGINAL_DESKTOP_NOTIFICATIONS =
   process.env.PI_SUBAGENT_DESKTOP_NOTIFICATIONS;
+const ORIGINAL_JOBS_KEY = process.env.PI_SUBAGENT_JOBS_KEY;
+const ORIGINAL_JOBS_WIDGET = process.env.PI_SUBAGENT_JOBS_WIDGET;
 const ORIGINAL_NOTIFY_PER_JOB = process.env.PI_SUBAGENT_NOTIFY_PER_JOB;
 const ORIGINAL_WEBHOOK_URL = process.env.PI_SUBAGENT_WEBHOOK_URL;
 
@@ -545,8 +559,9 @@ export type FixtureHooks = {
 };
 
 /**
- * Per-case hooks for temp trees, fixture children, `argv`, and env, plus each
- * module-state `reset` a suite owns, run before every case and in teardown.
+ * Per-case hooks for temp trees, fixture children, focused inspector overlays,
+ * `argv`, and env, plus each module-state `reset` a suite owns, run before
+ * every case and in teardown. Teardown also closes overlays a case left open.
  * Takes resets instead of importing `src`, so builder-only suites load no
  * source graph.
  */
@@ -562,10 +577,13 @@ export function setupFixtureHooks(
     process.env.PI_SUBAGENT_DEPTH = "0";
     process.env.PI_SUBAGENT_DESKTOP_NOTIFICATIONS = "0";
     delete process.env.PI_SUBAGENT_DEBUG_ENABLED;
+    delete process.env.PI_SUBAGENT_JOBS_KEY;
+    delete process.env.PI_SUBAGENT_JOBS_WIDGET;
     delete process.env.PI_SUBAGENT_WEBHOOK_URL;
   });
   const teardown = async (): Promise<void> => {
     restoreTestGlobals();
+    await closePendingInspectorOverlays();
     process.argv[1] = ORIGINAL_ARGV_1;
     restoreEnv("PATH", ORIGINAL_PATH);
     restoreEnv("PI_CODING_AGENT_DIR", ORIGINAL_AGENT_DIR);
@@ -578,6 +596,8 @@ export function setupFixtureHooks(
       "PI_SUBAGENT_DESKTOP_NOTIFICATIONS",
       ORIGINAL_DESKTOP_NOTIFICATIONS,
     );
+    restoreEnv("PI_SUBAGENT_JOBS_KEY", ORIGINAL_JOBS_KEY);
+    restoreEnv("PI_SUBAGENT_JOBS_WIDGET", ORIGINAL_JOBS_WIDGET);
     restoreEnv("PI_SUBAGENT_NOTIFY_PER_JOB", ORIGINAL_NOTIFY_PER_JOB);
     restoreEnv("PI_SUBAGENT_WEBHOOK_URL", ORIGINAL_WEBHOOK_URL);
     runResets();
@@ -755,6 +775,203 @@ export function makeCommandContext(
       },
     } as ExtensionCommandContext["ui"],
   } as ExtensionCommandContext;
+}
+
+/** A widget component as the widget harness drives it. */
+export type WidgetComponent = Component & {
+  handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined;
+};
+
+/** A focused inspector component as the overlay harness drives it. */
+type InspectorComponent = WidgetComponent & {
+  handleInput(data: string): void;
+};
+
+/** One `ui.setWidget` registration as the harness records it. */
+type WidgetCall = {
+  key: string;
+  content: unknown;
+  options: ExtensionWidgetOptions | undefined;
+};
+
+/** Overlay options `ui.custom` receives, as the extension API declares them. */
+type CustomOverlayOptions = Parameters<ExtensionContext["ui"]["custom"]>[1];
+
+type PendingOverlay = {
+  opened: Promise<unknown>;
+  close: () => void;
+};
+
+const pendingInspectorOverlays = new Set<PendingOverlay>();
+
+/**
+ * Closes every focused inspector overlay still open and awaits each `ui.custom`
+ * promise, so the overlay's own open guard releases even when a case fails
+ * before its own close. A no-op when nothing is pending.
+ */
+async function closePendingInspectorOverlays(): Promise<void> {
+  const pending = [...pendingInspectorOverlays];
+  for (const overlay of pending) overlay.close();
+  await Promise.all(pending.map((overlay) => overlay.opened));
+}
+
+/** Plain identity styling: text passes through with only backgrounds marked. */
+function createPlainFakeTheme(): FakeTheme {
+  return {
+    fg: (_color, text) => text,
+    bg: (color, text) => `[${color}]${text}[/${color}]`,
+    bold: (text) => text,
+    italic: (text) => text,
+    underline: (text) => text,
+    strikethrough: (text) => text,
+  };
+}
+
+export type InspectorFixtureOptions = {
+  rows?: number;
+  mode?: TuiMode;
+  theme?: FakeTheme;
+  userKey?: KeyId;
+  hasUI?: boolean;
+};
+
+export type InspectorFixture = {
+  ctx: ExtensionCommandContext;
+  userKey: KeyId | undefined;
+  notices: string[];
+  customCalls: { options: CustomOverlayOptions | undefined }[];
+  widgetCalls: WidgetCall[];
+  openings: Promise<undefined>[];
+  setRows(rows: number): void;
+  setMode(mode: TuiMode): void;
+  component(): InspectorComponent;
+  peekComponent(): InspectorComponent | undefined;
+  buildWidget(key: string): WidgetComponent;
+  isClosed(): boolean;
+};
+
+/**
+ * Live UI harness for one extension instance: builds components with a
+ * resizable TUI stub, real keybindings and a fake theme, captures
+ * notifications, overlay options and widget registrations, and resolves
+ * `ui.custom` once `done` runs. The component calls `done` on close; teardown
+ * calls it through `pending.close`. Every open is registered for teardown, so
+ * suites using `setupFixtureHooks` release the overlay's open guard even when
+ * a case fails before its own close.
+ */
+export function makeInspectorContext(
+  options: InspectorFixtureOptions = {},
+): InspectorFixture {
+  const notices: string[] = [];
+  const customCalls: { options: CustomOverlayOptions | undefined }[] = [];
+  const widgetCalls: WidgetCall[] = [];
+  const openings: Promise<undefined>[] = [];
+  const theme = options.theme ?? createPlainFakeTheme();
+  const keybindings = new KeybindingsManager(TUI_KEYBINDINGS);
+  const terminal = {
+    rows: options.rows ?? 24,
+    columns: 120,
+  };
+  const tuiTarget: { mode: TuiMode; terminal: typeof terminal } = {
+    mode: options.mode ?? "fullscreen",
+    terminal,
+  };
+  const tui = tuiTarget as unknown as TUI;
+  let current: InspectorComponent | undefined;
+  let closed = false;
+  const ctx = {
+    cwd: "/tmp",
+    hasUI: options.hasUI ?? true,
+    sessionManager: {
+      getEntries: () => [],
+      getBranch: () => [],
+    },
+    ui: {
+      notify: (message: string): void => {
+        notices.push(message);
+      },
+      setWidget: (
+        key: string,
+        content: unknown,
+        widgetOptions?: ExtensionWidgetOptions,
+      ): void => {
+        widgetCalls.push({ key, content, options: widgetOptions });
+      },
+      custom: (
+        factory: (
+          tui: TUI,
+          theme: Theme,
+          keybindings: KeybindingsManager,
+          done: (result: undefined) => void,
+        ) => Component | Promise<Component>,
+        customOptions?: CustomOverlayOptions,
+      ): Promise<undefined> => {
+        customCalls.push({ options: customOptions });
+        closed = false;
+        let settle: (result: undefined) => void = () => {};
+        const opened = new Promise<undefined>((resolve) => {
+          settle = resolve;
+        });
+        openings.push(opened);
+        const pending: PendingOverlay = { opened, close: () => {} };
+        const done = (result: undefined): void => {
+          if (!pendingInspectorOverlays.delete(pending)) return;
+          closed = true;
+          settle(result);
+        };
+        pending.close = () => done(undefined);
+        pendingInspectorOverlays.add(pending);
+        const built = factory(
+          tui,
+          theme as unknown as Theme,
+          keybindings,
+          done,
+        );
+        if (built instanceof Promise)
+          throw new Error("inspector factory must be synchronous");
+        current = built as InspectorComponent;
+        return opened;
+      },
+    },
+  } as unknown as ExtensionCommandContext;
+  return {
+    ctx,
+    userKey: options.userKey,
+    notices,
+    customCalls,
+    widgetCalls,
+    openings,
+    setRows(rows: number): void {
+      terminal.rows = rows;
+    },
+    setMode(mode: TuiMode): void {
+      tuiTarget.mode = mode;
+    },
+    component(): InspectorComponent {
+      if (!current) throw new Error("inspector did not open");
+      return current;
+    },
+    peekComponent(): InspectorComponent | undefined {
+      return current;
+    },
+    buildWidget(key: string): WidgetComponent {
+      const call = [...widgetCalls]
+        .reverse()
+        .find((registration) => registration.key === key);
+      if (!call) throw new Error(`widget "${key}" was not installed`);
+      if (typeof call.content !== "function") {
+        throw new Error(`widget "${key}" has no component factory`);
+      }
+      const factory = call.content as (
+        widgetTui: TUI,
+        widgetTheme: Theme,
+      ) => WidgetComponent;
+      return factory(tui, theme as unknown as Theme);
+    },
+    isClosed(): boolean {
+      return closed;
+    },
+  };
 }
 
 export function makeMessageRenderOptions(): {

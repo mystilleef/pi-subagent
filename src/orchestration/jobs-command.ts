@@ -1,4 +1,6 @@
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
+import type { KeyId } from "@earendil-works/pi-tui";
+import { openJobsInspector } from "../output/jobs-inspector.js";
 import { renderRunsBoard } from "../output/runs-board.js";
 import { notifyBoard } from "../output/ui.js";
 import {
@@ -11,8 +13,13 @@ import { queryInstanceUsage, querySessionUsage } from "./usage-ledger.js";
 
 export async function jobsCommandHandler(
   ctx: ExtensionCommandContext,
-  _args: string,
+  args: string,
+  userKey?: KeyId,
 ): Promise<void> {
+  if (args.trim() === "live") {
+    await openJobsInspector(ctx, userKey);
+    return;
+  }
   const activeRequestIds = new Set(listRunJobs().map((j) => j.requestId));
   const active: SubagentProgressState[] = [];
   const completed: SubagentProgressState[] = [];

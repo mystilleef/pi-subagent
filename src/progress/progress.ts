@@ -126,7 +126,12 @@ class DynamicSubagentProgressText implements Component {
   }
 }
 
-function renderProgressBox(
+/**
+ * Render one progress card for a stored state, including states whose
+ * result message already posted; posting suppression belongs to the live
+ * transcript component. Expanded views add the task and usage tree.
+ */
+export function renderProgressBox(
   state: SubagentProgressState,
   options: { expanded: boolean },
   theme: SubagentTheme,
@@ -202,7 +207,7 @@ function makeRunningProgressBody(
     Math.max(0, width - 8),
   );
   if (pieces.length === 0) return undefined;
-  return new Text(formatRunningActivity(pieces, theme), CARD_BODY_INDENT, 0);
+  return new Text(styleRunningActivity(pieces, theme), CARD_BODY_INDENT, 0);
 }
 
 function makeStoppedProgressBody(
@@ -222,9 +227,12 @@ function makeSuccessProgressBody(
   return new Text(style(theme, "output", output), CARD_BODY_INDENT, 0);
 }
 
-/** Renders the activity row from role-tagged pieces; roles never come from text. */
-function formatRunningActivity(
-  pieces: DisplayPiece[],
+/**
+ * Renders a running activity row from role-tagged pieces as `→ <pieces>`;
+ * roles never come from text. Shared by running cards and the jobs line.
+ */
+export function styleRunningActivity(
+  pieces: readonly DisplayPiece[],
   theme: SubagentTheme,
 ): string {
   return `${style(theme, "mark", "→")} ${stylePieces(theme, pieces)}`;

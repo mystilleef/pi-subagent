@@ -2,6 +2,7 @@ import type {
   ExtensionAPI,
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
+import type { KeyId } from "@earendil-works/pi-tui";
 import {
   getCachedAgentCompletions,
   resetAgentDiscoveryCache,
@@ -19,6 +20,8 @@ import {
   startSubagentJob,
 } from "./orchestration/subagent-orchestrator.js";
 import { restoreSessionRuns } from "./orchestration/usage-ledger.js";
+import { openJobsInspector } from "./output/jobs-inspector.js";
+import { installJobsLine } from "./output/jobs-line.js";
 import { renderSubagentCall, renderSubagentToolResult } from "./output/ui.js";
 import { renderSubagentProgress } from "./progress/progress.js";
 import { extractPersistedUsageRun } from "./shared/usage-entry.js";
@@ -35,6 +38,11 @@ function normalizeWorkspaceRoot(cwd: string | undefined): string | undefined {
   return root.length > 0 ? root : undefined;
 }
 
+function readSubagentJobsKey(): KeyId | undefined {
+  const key = process.env.PI_SUBAGENT_JOBS_KEY?.trim();
+  return key ? (key as KeyId) : undefined;
+}
+
 function restoreSessionUsageFromContext(ctx: ExtensionContext): void {
   try {
     const candidateRuns = ctx.sessionManager
@@ -48,6 +56,7 @@ function restoreSessionUsageFromContext(ctx: ExtensionContext): void {
 }
 
 export default function registerSubagentExtension(pi: ExtensionAPI) {
+  const jobsKey = readSubagentJobsKey();
   let activeWorkspaceRoot: string | undefined;
   const setActiveWorkspaceRoot = (
     cwd: string | undefined,
@@ -66,12 +75,19 @@ export default function registerSubagentExtension(pi: ExtensionAPI) {
   pi.on("session_start", (_event, ctx) => {
     setActiveWorkspaceRoot(ctx.cwd);
     restoreSessionUsageFromContext(ctx);
+    installJobsLine(ctx, jobsKey);
   });
   pi.on("session_shutdown", () => {
     markHostSessionShutdown(pi);
   });
   pi.registerMessageRenderer("subagent-progress", renderSubagentProgress);
   pi.registerMessageRenderer("subagent-result", renderSubagentResultMessage);
+  if (jobsKey) {
+    pi.registerShortcut(jobsKey, {
+      description: "Toggle subagent jobs inspector",
+      handler: (ctx) => openJobsInspector(ctx, jobsKey),
+    });
+  }
   pi.registerCommand("run", {
     description: "Run a subagent directly: /run <agent> [task]",
     getArgumentCompletions: getRunArgumentCompletions,
@@ -86,8 +102,10 @@ export default function registerSubagentExtension(pi: ExtensionAPI) {
     handler: async (args, ctx) => cancelSubagentCommandHandler(ctx, args),
   });
   pi.registerCommand("jobs", {
-    description: "List all /run jobs and their statuses: /jobs",
-    handler: async (args, ctx) => jobsCommandHandler(ctx, args),
+    description: "List all /run jobs and their statuses: /jobs [live]",
+    getArgumentCompletions: (prefix) =>
+      "live".startsWith(prefix) ? [{ value: "live", label: "live" }] : [],
+    handler: async (args, ctx) => jobsCommandHandler(ctx, args, jobsKey),
   });
   pi.registerCommand("stats", {
     description:

@@ -68,6 +68,16 @@ commits; use the query agent to summarize the project.
 /jobs
 ```
 
+**Open the live latest-batch inspector:**
+
+```text
+/jobs live
+```
+
+`/jobs` keeps the session-wide board for every trimmed argument except
+`live`; `/jobs live` opens the latest-batch inspector, and `/jobs`
+argument completion suggests `live`.
+
 **Cancel running `subagents`:**
 
 ```text
@@ -85,6 +95,33 @@ commits; use the query agent to summarize the project.
 ```text
 /stats <run>
 ```
+
+### Live jobs line and inspector
+
+- **Delayed line:** Pi renders one jobs line above the editor once a job
+  in the latest batch still runs 5 s after that batch opened. The line
+  shows batch status counts plus the earliest-started running job's
+  identity, current activity, and elapsed time, updating on each render.
+  It disappears when no latest-batch job runs.
+- **Latest batch:** jobs launched during one continuous busy stretch,
+  opening at the first launch after idle and retaining settled jobs until
+  the next stretch.
+- **Inspector:** `/jobs live`, the optional `PI_SUBAGENT_JOBS_KEY`
+  shortcut, or a fullscreen click on the jobs line opens one focused
+  overlay. The overlay shows shared batch counts and every expanded
+  progress card in start order, including settled and result-posted jobs,
+  and blocks editor input while open. Before any batch, Pi notifies
+  `No /run jobs in this session.`.
+- **Fullscreen click:** in fullscreen mode, a primary-button click on the
+  jobs line opens the inspector. Other buttons and mouse events never
+  open it, and regular mode leaves mouse input to the terminal.
+- **Keyboard controls:** inside the focused inspector,
+  `tui.select.up`/`tui.select.down` (default `up`/`down`) scroll one row,
+  `tui.select.pageUp`/`tui.select.pageDown` (default `pageUp`/`pageDown`)
+  scroll one visible page, and the mouse wheel scrolls by its delta in
+  fullscreen mode. Header plus content caps at 80% of terminal rows, with
+  the header fixed. `tui.select.cancel` (default `Escape` or `ctrl+c`) or
+  the user key closes the overlay and restores editor access.
 
 ---
 
@@ -349,6 +386,19 @@ or Tailscale network) and forward the envelope to the mobile app:
   allow `debug: true` or `/run --debug` to include sanitized child
   messages, termination internals, and `stderr`; unset values keep
   non-debug detail behavior.
+- `PI_SUBAGENT_JOBS_WIDGET`: auto-showing jobs line above the editor.
+  Default enabled; exact `0` disables only the line while `/jobs live`
+  and `PI_SUBAGENT_JOBS_KEY` stay available. Every other value, including
+  unset, enables it. Sessions without UI (print, JSON, and child
+  processes) install no widget.
+- `PI_SUBAGENT_JOBS_KEY`: optional shortcut toggling the jobs inspector.
+  Default: none; unset or blank registers no shortcut. Values trim
+  surrounding whitespace and follow Pi key identifier format, such as
+  `alt+j` or `ctrl+shift+j`. Misspelled values register silently and may
+  never fire; `/jobs live` still works. The terminal must transmit the
+  key (macOS Option may need Option-as-Meta). Pi skips reserved keys,
+  warns when overriding other built-ins, and lets later extensions win
+  conflicts.
 
 Limit variables parse as positive integers. Empty, zero, negative,
 decimal, `Infinity`, and non-numeric values fall back to defaults.

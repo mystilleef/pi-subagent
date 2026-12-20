@@ -540,6 +540,10 @@ export type CapturedSubagentTool = Omit<
 export type RegisteredCommandOptions = Parameters<
   ExtensionAPI["registerCommand"]
 >[1];
+
+type RegisteredShortcutOptions = Parameters<
+  ExtensionAPI["registerShortcut"]
+>[1];
 /**
  * Delegates to the tool's `execute` boundary with the standard test call
  * identity and no update callback, returning results and errors unchanged.
@@ -612,6 +616,7 @@ export function getSubagentTool(overrides?: {
   registeredCommands: Map<string, RegisteredCommandOptions>;
   registeredEventHandlers: Map<string, RegisteredEventHandler[]>;
   registeredMessageRenderers: Map<string, RegisteredMessageRenderer>;
+  registeredShortcuts: Map<string, RegisteredShortcutOptions>;
 } {
   let registeredTool: RegisteredTool | undefined;
   const registeredCommands = new Map<string, RegisteredCommandOptions>();
@@ -620,6 +625,7 @@ export function getSubagentTool(overrides?: {
     string,
     RegisteredMessageRenderer
   >();
+  const registeredShortcuts = new Map<string, RegisteredShortcutOptions>();
   const fakePi = {
     on(event: string, handler: RegisteredEventHandler) {
       const handlers = registeredEventHandlers.get(event) ?? [];
@@ -631,6 +637,12 @@ export function getSubagentTool(overrides?: {
     },
     registerCommand(name: string, command: RegisteredCommandOptions) {
       registeredCommands.set(name, command);
+    },
+    registerShortcut(
+      shortcut: Parameters<ExtensionAPI["registerShortcut"]>[0],
+      shortcutOptions: RegisteredShortcutOptions,
+    ) {
+      registeredShortcuts.set(shortcut, shortcutOptions);
     },
     getThinkingLevel() {
       return overrides?.thinkingLevel ?? "off";
@@ -652,6 +664,7 @@ export function getSubagentTool(overrides?: {
     registeredCommands,
     registeredEventHandlers,
     registeredMessageRenderers,
+    registeredShortcuts,
   });
 }
 

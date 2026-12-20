@@ -9,12 +9,23 @@
 
 ### Directives
 
-- Confirm and verify, don't assume.
-- Address and fix root causes, not symptoms.
-- Forbid purely theoretical and practically infeasible solutions.
-- Update the project holistically:
-  - Reuse, extend or evolve existing abstractions to fit project goals natively.
-  - Avoid ad-hoc patches, duplication, and unrelated edits.
+- **Verify first**: read relevant files, state, and errors before editing. Treat
+  unobserved state as unknown—verify, never assume.
+- **Pin criteria**: restate the request as checkable criteria. Recheck the
+  request and criteria before finishing.
+- **Stop on surprise**:
+  - Halt when results contradict expectations. Name and fix the wrong
+    assumption.
+  - Fix root causes, not symptoms.
+  - Switch approach or report blockers after two failed attempts.
+- **Work in steps**: split vague or failed steps into checked sub-steps. Finish
+  one before starting the next.
+- **Prove results**: cite output from a falsifiable check (test, build, query)
+  with every success claim. Rereading proves nothing.
+- **Keep changes clean**:
+  - Reuse, extend, or evolve existing abstractions natively.
+  - Avoid hacks, duplication, and unrelated edits.
+  - Never over-engineer, fake success, bypass safety checks, or suppress errors.
 
 ### Testing
 

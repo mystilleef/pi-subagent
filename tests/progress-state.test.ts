@@ -16,6 +16,7 @@ import {
   extractProgressFromDetails,
   finalizeProgressState,
   getAllProgressStates,
+  getLatestBatchProgressStates,
   getProgressState,
   hasProgressResultPosted,
   isToolCallPart,
@@ -1755,6 +1756,100 @@ test("getAllProgressStates returns all states sorted by startTime desc", () => {
   expect(requestIds).toContain("sort-b");
   expect(requestIds).toContain("sort-c");
   resetProgressStore();
+});
+
+describe("latest batch tracking", () => {
+  test("getLatestBatchProgressStates returns empty array before any batch", () => {
+    expect(getLatestBatchProgressStates()).toEqual([]);
+  });
+
+  test("createProgressState opens a batch at its own startTime while idle", () => {
+    jest.setSystemTime(1000);
+    createProgressState("batch-first", "agent-a", "task a");
+    const states = getLatestBatchProgressStates();
+    expect(states.map((s) => s.requestId)).toEqual(["batch-first"]);
+    expect(states[0]?.startTime).toBe(1000);
+  });
+
+  test("jobs starting while another runs join the latest batch in ascending order", () => {
+    jest.setSystemTime(1000);
+    createProgressState("join-a", "agent-a", "task a");
+    jest.setSystemTime(2000);
+    createProgressState("join-b", "agent-b", "task b");
+    jest.setSystemTime(3000);
+    createProgressState("join-c", "agent-c", "task c");
+
+    expect(getLatestBatchProgressStates().map((s) => s.requestId)).toEqual([
+      "join-a",
+      "join-b",
+      "join-c",
+    ]);
+    expect(getAllProgressStates().map((s) => s.requestId)).toEqual([
+      "join-c",
+      "join-b",
+      "join-a",
+    ]);
+  });
+
+  test("latest batch retains mixed settlements and posted results", () => {
+    jest.setSystemTime(1000);
+    createProgressState("mixed-success", "agent-a", "task a");
+    jest.setSystemTime(2000);
+    createProgressState("mixed-error", "agent-b", "task b");
+    finalizeProgressState("mixed-success", "done");
+    markProgressResultPosted("mixed-success");
+    jest.setSystemTime(3000);
+    createProgressState("mixed-cancelled", "agent-c", "task c");
+    failProgressState("mixed-error", "child failed");
+    jest.setSystemTime(4000);
+    createProgressState("mixed-running", "agent-d", "task d");
+    cancelProgressState("mixed-cancelled", "user aborted");
+
+    const states = getLatestBatchProgressStates();
+    expect(states.map((s) => [s.requestId, s.status])).toEqual([
+      ["mixed-success", "success"],
+      ["mixed-error", "error"],
+      ["mixed-cancelled", "cancelled"],
+      ["mixed-running", "running"],
+    ]);
+  });
+
+  test("a job starting after idle replaces the latest batch", () => {
+    jest.setSystemTime(1000);
+    createProgressState("idle-old-a", "agent-a", "task a");
+    jest.setSystemTime(2000);
+    createProgressState("idle-old-b", "agent-b", "task b");
+    finalizeProgressState("idle-old-a", "done");
+    failProgressState("idle-old-b", "child failed");
+    expect(getLatestBatchProgressStates().map((s) => s.requestId)).toEqual([
+      "idle-old-a",
+      "idle-old-b",
+    ]);
+
+    jest.setSystemTime(5000);
+    createProgressState("idle-new", "agent-c", "task c");
+    const latest = getLatestBatchProgressStates();
+    expect(latest.map((s) => s.requestId)).toEqual(["idle-new"]);
+    expect(latest[0]?.startTime).toBe(5000);
+    expect(getAllProgressStates().map((s) => s.requestId)).toEqual([
+      "idle-new",
+      "idle-old-b",
+      "idle-old-a",
+    ]);
+  });
+
+  test("resetProgressStore clears the latest batch", () => {
+    jest.setSystemTime(1000);
+    createProgressState("reset-batch", "agent-a", "task a");
+    resetProgressStore();
+    expect(getLatestBatchProgressStates()).toEqual([]);
+
+    jest.setSystemTime(2000);
+    createProgressState("after-reset", "agent-b", "task b");
+    expect(getLatestBatchProgressStates().map((s) => s.requestId)).toEqual([
+      "after-reset",
+    ]);
+  });
 });
 
 test("emitted progress preview truncation remains at 120 characters", () => {

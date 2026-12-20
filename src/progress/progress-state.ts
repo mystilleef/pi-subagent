@@ -74,6 +74,9 @@ const store = new Map<string, SubagentProgressState>();
 /** Request IDs whose terminal result message has actually posted. */
 const postedResultIds = new Set<string>();
 
+/** Start time of the latest batch opening; unset before the first launch. */
+let latestBatchOpening: number | undefined;
+
 /** Record that the terminal result message for a request has posted. */
 export function markProgressResultPosted(requestId: string): void {
   postedResultIds.add(requestId);
@@ -91,6 +94,10 @@ export function createProgressState(
   instanceName?: string,
   ordinal?: number,
 ): void {
+  const startTime = Date.now();
+  if (![...store.values()].some((state) => state.status === "running")) {
+    latestBatchOpening = startTime;
+  }
   store.set(requestId, {
     requestId,
     agent,
@@ -98,7 +105,7 @@ export function createProgressState(
     ordinal,
     taskPreview: makeTaskPreview(task),
     status: "running",
-    startTime: Date.now(),
+    startTime,
     toolCount: 0,
   });
 }
@@ -110,6 +117,19 @@ export function getProgressState(
 }
 export function getAllProgressStates(): SubagentProgressState[] {
   return [...store.values()].sort((a, b) => b.startTime - a.startTime);
+}
+
+/**
+ * Return latest-batch states in ascending `startTime` order: every stored
+ * state whose `startTime` falls at or after the batch opening. Empty before
+ * the first batch opens.
+ */
+export function getLatestBatchProgressStates(): SubagentProgressState[] {
+  if (latestBatchOpening === undefined) return [];
+  const opening = latestBatchOpening;
+  return [...store.values()]
+    .filter((state) => state.startTime >= opening)
+    .sort((a, b) => a.startTime - b.startTime);
 }
 
 type ProgressTransientFields = Pick<
@@ -188,6 +208,7 @@ export function clearProgressState(requestId: string): void {
 export function resetProgressStore(): void {
   store.clear();
   postedResultIds.clear();
+  latestBatchOpening = undefined;
 }
 
 export function makeTaskPreview(task: string): string {

@@ -14,8 +14,9 @@
 ## Runtime shape
 
 - Registration façade receives host events, slash commands (`/run`,
-  `/cancel-subagent`, `/jobs`, `/stats`), typed-tool calls, and custom
-  renderer calls.
+  `/cancel-subagent`, `/jobs` including `live`, `/stats`), typed-tool
+  calls, optional `PI_SUBAGENT_JOBS_KEY` shortcuts, and custom renderer
+  calls.
 - Interactive and tool ingress converge at `startSubagentJob`; renderer
   adapters consume custom messages (`subagent-progress`,
   `subagent-result`), tool results, and command boards rather than
@@ -29,8 +30,9 @@
   mutable result accumulation, cancellation, and process-tree cleanup.
 - Projection layers (`progress`, `output`) turn runtime and ledger state
   into sanitized details, tool payloads, unified status cards, `/jobs`
-  and `/stats` boards, display-only live activity rows, and desktop and
-  webhook completion alerts.
+  and `/stats` boards, latest-batch status counts, the delayed jobs line,
+  the focused latest-batch inspector overlay, display-only live activity
+  rows, and desktop and webhook completion alerts.
 
 ## Request lifecycle
 
@@ -81,9 +83,11 @@
 ## Ownership boundaries
 
 - **Registration**: adapter wiring (`resources_discover`,
-  `session_start` restoration across complete `getEntries()`,
-  `session_shutdown` persistence cutoff, `/run`, `/cancel-subagent`,
-  `/jobs`, and `/stats` dispatch); launch policy belongs downstream.
+  `session_start` restoration across complete `getEntries()` plus
+  jobs-line installation in UI sessions, `session_shutdown` persistence
+  cutoff, `/run`, `/cancel-subagent`, `/jobs` including `live` inspector
+  dispatch, `/stats`, and optional `PI_SUBAGENT_JOBS_KEY` shortcut
+  registration); launch policy belongs downstream.
 - **Discovery and cache**: markdown parsing, `frontmatter` validation,
   user/project precedence, snapshot trust, and completion lookup.
 - **Resource resolution**: converts named skills and extensions into
@@ -97,13 +101,18 @@
   event stream, raw messages, native partial/terminal `usageTree`
   extraction, runtime limits, sleep inhibition, and termination.
 - **Progress and output**: unified card assembly (`renderCard`,
-  `renderStatusCard`), centralized semantic styling (`semantic-style`),
-  `notifyBoard` board rendering (`runs-board`, `stats-board`),
-  display-only live activity projection (`activity-display`),
-  result-posted live-card suppression (`postedResultIds`), projection,
-  normalization, summary derivation, self-only `SingleResult.usage` card
-  footers, descendant tallies (`createDescendantTally`), transcript
-  visibility control, and `UI` rendering.
+  `renderStatusCard`) with expanded card reuse (`renderProgressBox`),
+  centralized semantic styling (`semantic-style`), `notifyBoard` board
+  rendering (`runs-board`, `stats-board`), latest-batch progress tracking
+  (`progress-state`), shared latest-batch status counts (`jobs-counts`),
+  delayed above-editor jobs line with fullscreen primary-click opening
+  (`jobs-line`), focused scrollable latest-batch inspector overlay
+  (`jobs-inspector`), display-only live activity projection
+  (`activity-display`), result-posted live-card suppression
+  (`postedResultIds`), projection, normalization, summary derivation,
+  self-only `SingleResult.usage` card footers, descendant tallies
+  (`createDescendantTally`), transcript visibility control, and `UI`
+  rendering.
 - **Notifications**: terminal progress feeds shared request
   construction (`NotificationRequest` plus
   `NotificationMetadata`); desktop platform delivery and the

@@ -172,6 +172,18 @@ export function renderToolActivityPieces(
   );
 }
 
+/**
+ * Whether `renderToolActivityPieces` output still ends in its whole action:
+ * the tool, `thinking`, or `(hidden)`, plus any shortened target. Only the
+ * final overflow stage, cutting the whole line, ends a non-target piece with
+ * an ellipsis; the action fragment it leaves names nothing.
+ */
+export function keepsActivityAction(pieces: readonly DisplayPiece[]): boolean {
+  const last = pieces.at(-1);
+  if (last === undefined) return false;
+  return last.role === "target" || !last.text.endsWith(ELLIPSIS);
+}
+
 function parseSubagentAgentName(inputSummary?: string): string | undefined {
   const match = inputSummary?.match(/^subagent:\s*(\S+)/);
   return match?.[1];

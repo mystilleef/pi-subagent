@@ -2,6 +2,7 @@ import { describe, expect, jest, mock, test } from "bun:test";
 import * as realOs from "node:os";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import {
+  keepsActivityAction,
   type PathAnchors,
   renderToolActivityPieces,
 } from "../src/progress/activity-display.js";
@@ -2471,6 +2472,46 @@ describe("T-003 Protect, shorten, and bound activity targets", () => {
     expect(
       renderActivityText({ toolName: "bash", inputSummary: "bash: a/b/c" }, 6),
     ).toBe("bash");
+  });
+});
+
+describe("keepsActivityAction", () => {
+  const read: ToolActivity = {
+    toolName: "read",
+    inputSummary: "read: src/index.ts",
+  };
+  const nested: ToolActivity = {
+    toolName: "subagent",
+    inputSummary: "subagent: explorer",
+    instanceName: "able-fox",
+    child: { toolName: "bash", inputSummary: "bash: ls -la" },
+  };
+
+  test.each([
+    { name: "keeps a whole tool and target", activity: read, maxChars: 80 },
+    { name: "keeps a tail-clipped path target", activity: read, maxChars: 16 },
+    {
+      name: "keeps a head-clipped text target",
+      activity: { toolName: "bash", inputSummary: "bash: echo hello world" },
+      maxChars: 12,
+    },
+    { name: "keeps a tool whose target dropped", activity: read, maxChars: 4 },
+    { name: "keeps whole thinking", activity: undefined, maxChars: 8 },
+  ])("$name as its action", ({ activity, maxChars }) => {
+    expect(
+      keepsActivityAction(renderToolActivityPieces(activity, maxChars)),
+    ).toBe(true);
+  });
+
+  test.each([
+    { name: "a cut tool name", activity: read, maxChars: 3 },
+    { name: "cut thinking", activity: undefined, maxChars: 5 },
+    { name: "a cut delegate lead", activity: nested, maxChars: 5 },
+    { name: "an empty fit", activity: read, maxChars: 0 },
+  ])("rejects $name as a lost action", ({ activity, maxChars }) => {
+    expect(
+      keepsActivityAction(renderToolActivityPieces(activity, maxChars)),
+    ).toBe(false);
   });
 });
 
