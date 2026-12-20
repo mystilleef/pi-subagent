@@ -23,8 +23,7 @@ export async function writePromptToTempFile(
 export type TempPrompt = { dir: string; filePath: string };
 
 export type PromptSetupResult =
-  | { tmpPrompt: TempPrompt | null }
-  | { error: unknown };
+  { tmpPrompt: TempPrompt | null } | { error: unknown };
 
 export async function cleanupTempPrompt(tmpPrompt: TempPrompt): Promise<void> {
   try {

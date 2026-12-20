@@ -62,8 +62,7 @@ const AGENT_ROLLUP_ALLOWED_KEYS = new Set([
 ]);
 
 export type ValidationResult<T> =
-  | { ok: true; value: T }
-  | { ok: false; error: string };
+  { ok: true; value: T } | { ok: false; error: string };
 
 export interface ValidateUsageTreeOptions {
   requireTerminal?: boolean | undefined;

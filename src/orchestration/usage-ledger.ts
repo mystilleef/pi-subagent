@@ -26,8 +26,7 @@ import {
 } from "../shared/usage-validation.js";
 
 export type LedgerResult<T> =
-  | { ok: true; value: T }
-  | { ok: false; error: string };
+  { ok: true; value: T } | { ok: false; error: string };
 
 export interface RegisterRootInstanceInput {
   id: string;
