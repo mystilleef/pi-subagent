@@ -1,5 +1,5 @@
 import { afterAll, afterEach } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { restoreTestGlobals } from "./test-globals.js";
@@ -16,8 +16,14 @@ process.env.PI_SUBAGENT_DESKTOP_NOTIFICATIONS = "0";
 // fake fetch.
 delete process.env["PI_SUBAGENT_WEBHOOK_URL"];
 
-const agentHome = mkdtempSync(path.join(tmpdir(), "pi-subagent-test-"));
+const testRoot = mkdtempSync(path.join(tmpdir(), "pi-subagent-test-"));
+const testHome = path.join(testRoot, "home");
+const agentHome = path.join(testRoot, "agent");
+mkdirSync(testHome);
+mkdirSync(agentHome);
 
+// Isolate host-resolved user data (such as ~/.agents/skills) from the real home.
+process.env["HOME"] = testHome;
 process.env.PI_CODING_AGENT_DIR = agentHome;
 
 // Covers every case, including suites without fixture or harness hooks.
@@ -25,9 +31,9 @@ afterEach(restoreTestGlobals);
 
 // Synchronous removal keeps the home out of temp roots even when assertions
 // fail or asynchronous work is still pending at run or process end.
-const removeAgentHome = (): void => {
-  rmSync(agentHome, { recursive: true, force: true });
+const removeTestRoot = (): void => {
+  rmSync(testRoot, { recursive: true, force: true });
 };
 
-afterAll(removeAgentHome);
-process.on("exit", removeAgentHome);
+afterAll(removeTestRoot);
+process.on("exit", removeTestRoot);
