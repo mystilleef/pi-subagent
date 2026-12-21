@@ -54,7 +54,15 @@ const NESTED_FINAL_LINE = JSON.stringify({
   type: "message_end",
   message: {
     role: "assistant",
-    content: [{ type: "text", text: "done" }],
+    content: [
+      { type: "text", text: "done" },
+      {
+        type: "toolCall",
+        id: "tc-complete",
+        name: "complete",
+        arguments: { outcome: "Success", status: "success" },
+      },
+    ],
     usage: { input: 1, output: 1, totalTokens: 2, cost: { total: 0 } },
   },
 });
@@ -151,7 +159,7 @@ test("orchestrated path preserves nested activity across fallback child status u
     `#!/bin/sh
 printf '%s\n' ${shellQuote(makeSubagentToolUpdateLine("Reading config.ts"))}
 printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","name":"bash","id":"tc-1","arguments":{"command":"ls"}}]}}'
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"}],"usage":{"input":1,"output":1,"totalTokens":2,"cost":{"total":0}}}}'
+printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"},{"type":"toolCall","id":"tc-complete","name":"complete","arguments":{"outcome":"Success","status":"success"}}],"usage":{"input":1,"output":1,"totalTokens":2,"cost":{"total":0}}}}'
 ${emitAgentEnd()}
 exit 0
 `,
@@ -179,7 +187,7 @@ test("orchestrated path: fresh child tool call supersedes preserved nested activ
     `#!/bin/sh
 printf '%s\n' ${shellQuote(makeSubagentToolUpdateLine("Scanning files"))}
 printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","name":"bash","id":"tc-fresh","arguments":{"command":"cat file.ts"}}]}}'
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"}],"usage":{"input":1,"output":1,"totalTokens":2,"cost":{"total":0}}}}'
+printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"},{"type":"toolCall","id":"tc-complete","name":"complete","arguments":{"outcome":"Success","status":"success"}}],"usage":{"input":1,"output":1,"totalTokens":2,"cost":{"total":0}}}}'
 ${emitAgentEnd()}
 exit 0
 `,
@@ -206,7 +214,7 @@ test("orchestrated path: terminal progress clears preserved nested activity", as
     binDir,
     `#!/bin/sh
 printf '%s\n' ${shellQuote(makeSubagentToolUpdateLine("Reading config.ts"))}
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Outcome: completed"}],"usage":{"input":1,"output":1,"totalTokens":2,"cost":{"total":0}}}}'
+printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Outcome: completed"},{"type":"toolCall","id":"tc-complete","name":"complete","arguments":{"outcome":"Outcome: completed","status":"success"}}],"usage":{"input":1,"output":1,"totalTokens":2,"cost":{"total":0}}}}'
 ${emitAgentEnd()}
 exit 0
 `,
@@ -249,14 +257,6 @@ test("patchProgressFromDetails: tool_result_end does not overwrite nested activi
     type: "tool_result_end",
     message: { role: "toolResult", content: [] },
   });
-  const finalLine = JSON.stringify({
-    type: "message_end",
-    message: {
-      role: "assistant",
-      content: [{ type: "text", text: "done" }],
-      usage: { input: 1, output: 1, totalTokens: 2, cost: { total: 0 } },
-    },
-  });
   await installFakePi(
     binDir,
     `#!/bin/sh
@@ -264,7 +264,7 @@ printf '%s\n' ${shellQuote(subagentCallLine)}
 printf '%s\n' ${shellQuote(nestedLine)}
 printf '%s\n' ${shellQuote(toolResultEndLine)}
 until [ -f ${shellQuote(sentinel)} ]; do sleep 0.02; done
-printf '%s\n' ${shellQuote(finalLine)}
+printf '%s\n' ${shellQuote(NESTED_FINAL_LINE)}
 ${emitAgentEnd()}
 exit 0
 `,
@@ -321,14 +321,6 @@ test("patchProgressFromDetails: parent preview shows friendly instance label aft
     type: "tool_result_end",
     message: { role: "toolResult", content: [] },
   });
-  const finalLine = JSON.stringify({
-    type: "message_end",
-    message: {
-      role: "assistant",
-      content: [{ type: "text", text: "done" }],
-      usage: { input: 1, output: 1, totalTokens: 2, cost: { total: 0 } },
-    },
-  });
   await installFakePi(
     binDir,
     `#!/bin/sh
@@ -336,7 +328,7 @@ printf '%s\n' ${shellQuote(subagentCallLine)}
 printf '%s\n' ${shellQuote(nestedLine)}
 printf '%s\n' ${shellQuote(toolResultEndLine)}
 until [ -f ${shellQuote(sentinel)} ]; do sleep 0.02; done
-printf '%s\n' ${shellQuote(finalLine)}
+printf '%s\n' ${shellQuote(NESTED_FINAL_LINE)}
 ${emitAgentEnd()}
 exit 0
 `,

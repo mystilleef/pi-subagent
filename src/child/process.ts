@@ -25,7 +25,12 @@ import {
   resolveAgentExtensionPaths,
   resolveAgentSkillArgs,
 } from "../shared/utils.js";
-import { getLatestOutcomeFromMessages } from "./complete-outcome.js";
+import {
+  type CompleteReport,
+  formatAgentFailure,
+  getLatestOutcomeFromMessages,
+  MISSING_COMPLETE_REASON,
+} from "./complete-outcome.js";
 import {
   clearGraceTimer,
   makeRequestTerminator,
@@ -263,6 +268,42 @@ function setupAbortHandler(
   return onAbort;
 }
 
+function applyCompletionVerdict(
+  result: RuntimeResult,
+  report: CompleteReport | undefined,
+): void {
+  const hasToolError = detectMessageError(result.messages);
+  const applyToolErrorFallback = () => {
+    if (hasToolError && !result.errorMessage?.trim()) {
+      result.errorMessage = TOOL_RESULT_FAILED_MESSAGE;
+    }
+  };
+  // Rule 1: spawn errors and adjusted non-zero exits keep prior failure state
+  // regardless of any completion report.
+  if (result.exitCode !== 0) {
+    applyToolErrorFallback();
+    return;
+  }
+  // Rule 2: a reported success wins despite intermediate tool errors, stale
+  // provider errors, or a stopReason of "error".
+  if (report?.status === "success") {
+    result.outcome = report.outcome;
+    return;
+  }
+  // Rule 3: a reported failure supplies the failure message.
+  if (report?.status === "failure") {
+    result.errorMessage = formatAgentFailure(report.outcome);
+    return;
+  }
+  // Rule 4: keep existing provider/tool failure text.
+  if (result.errorMessage?.trim() || hasToolError) {
+    applyToolErrorFallback();
+    return;
+  }
+  // Rule 5: a clean run without a valid complete call fails.
+  result.errorMessage = formatAgentFailure(MISSING_COMPLETE_REASON);
+}
+
 async function finalizeResult(
   state: SubagentState,
   startedAt: number,
@@ -271,11 +312,11 @@ async function finalizeResult(
   clearGraceTimer(state);
   if (state.terminationPromise) await state.terminationPromise;
   if (state.spawnError) state.result.exitCode = 1;
-  const outcome = getLatestOutcomeFromMessages(state.result.messages);
+  const report = getLatestOutcomeFromMessages(state.result.messages);
   const agentEndTimeoutExitCode = getAgentEndTimeoutExitCode(
     state.result,
     state.spawnError,
-    outcome,
+    report?.outcome,
   );
   if (agentEndTimeoutExitCode !== undefined) {
     state.result.exitCode = agentEndTimeoutExitCode;
@@ -283,24 +324,11 @@ async function finalizeResult(
   if (state.result.termination?.cancelReason === "agent_end_timeout") {
     state.result.stderr = state.result.stderr.replace(/^Terminated\r?\n/gm, "");
   }
-  // Skip unresolved-error detection when complete succeeded: intermediate tool
-  // errors (e.g. a linter exiting non-zero) are expected and already addressed.
-  if (!outcome && detectMessageError(state.result.messages)) {
-    state.result.errorMessage ||= TOOL_RESULT_FAILED_MESSAGE;
-  }
   if (state.wasAborted) {
     state.result.stderr = "";
     return { kind: "aborted", result: state.result };
   }
-  const isSemanticallySuccessful =
-    !state.spawnError &&
-    state.result.exitCode === 0 &&
-    (Boolean(outcome) ||
-      (!state.result.errorMessage?.trim() &&
-        !detectMessageError(state.result.messages)));
-  if (isSemanticallySuccessful && outcome) {
-    state.result.outcome = outcome;
-  }
+  applyCompletionVerdict(state.result, report);
   return { kind: "completed", result: state.result };
 }
 

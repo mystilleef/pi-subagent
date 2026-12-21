@@ -323,14 +323,34 @@ while [ "$#" -gt 0 ]; do
 done`;
 
 /**
+ * Emits a `message_end` whose assistant text is `done` alongside a successful
+ * `complete` call, satisfying the completion contract for clean runs.
+ */
+export function emitDoneWithComplete(): string {
+  return emitMessageEnd(
+    makeAssistantMessage("done", {
+      content: [
+        { type: "text", text: "done" },
+        {
+          type: "toolCall",
+          id: "tc-complete",
+          name: "complete",
+          arguments: { outcome: "Success", status: "success" },
+        },
+      ],
+    }),
+  );
+}
+
+/**
  * A complete fake-pi shell script that captures argv null-delimited, emits a
- * `message_end` with "done" text, then emits an empty `agent_end` and exits 0.
- * Shared null-delimited format preserves multiline prompts and argument
- * boundaries across process and tool consumers.
+ * `message_end` with "done" text and a successful `complete` call, then emits
+ * an empty `agent_end` and exits 0. Shared null-delimited format preserves
+ * multiline prompts and argument boundaries across process and tool consumers.
  */
 export const CAPTURE_ARGS_PI_SCRIPT = `#!/bin/sh
 ${CAPTURE_PI_ARGS_SH}
-${emitMessageEnd(makeAssistantMessage("done"))}
+${emitDoneWithComplete()}
 ${emitAgentEnd([])}
 exit 0
 `;
@@ -398,6 +418,16 @@ export async function makeAgentHome(): Promise<{
   return { agentDir, cwd };
 }
 
+/** Fake-pi script lines shared by the plain and agent-end-timeout fixtures. */
+export const HANG_PI_SCRIPT = `#!/bin/sh
+trap 'exit 0' TERM
+sleep 10 &
+wait $!
+`;
+
+const FAKE_PI_DONE_LINE = `printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"},{"type":"toolCall","id":"tc-complete","name":"complete","arguments":{"outcome":"Success","status":"success"}}],"api":"fake","provider":"fake","model":"fake","usage":{"input":1,"output":1,"cacheRead":0,"cacheWrite":0,"totalTokens":2,"cost":{"total":0}},"stopReason":"stop","timestamp":0}}'`;
+const FAKE_PI_AGENT_END_LINE = `printf '%s\n' '{"type":"agent_end","messages":[]}'`;
+
 export async function setupFakePi(): Promise<{
   agentDir: string;
   cwd: string;
@@ -413,8 +443,8 @@ export async function setupFakePi(): Promise<{
   await installFakePi(
     binDir,
     `#!/bin/sh
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"}],"api":"fake","provider":"fake","model":"fake","usage":{"input":1,"output":1,"cacheRead":0,"cacheWrite":0,"totalTokens":2,"cost":{"total":0}},"stopReason":"stop","timestamp":0}}'
-printf '%s\n' '{"type":"agent_end","messages":[]}'
+${FAKE_PI_DONE_LINE}
+${FAKE_PI_AGENT_END_LINE}
 case "$*" in
   *agent-end-no-exit*) sleep 10 ;;
 esac
@@ -478,8 +508,8 @@ export function createAgentEndTimeoutScenarioRunner(): () => Promise<AgentEndTim
           const { cwd } = await setupTest({
             piScript: `#!/bin/sh
 trap 'exit 0' TERM
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"}],"api":"fake","provider":"fake","model":"fake","usage":{"input":1,"output":1,"cacheRead":0,"cacheWrite":0,"totalTokens":2,"cost":{"total":0}},"stopReason":"stop","timestamp":0}}'
-printf '%s\n' '{"type":"agent_end","messages":[]}'
+${FAKE_PI_DONE_LINE}
+${FAKE_PI_AGENT_END_LINE}
 sleep 10 &
 wait $!
 `,

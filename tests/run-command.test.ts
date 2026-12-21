@@ -713,7 +713,7 @@ test("/run progress onUpdate mutates state without refresh messages", async () =
     sendMessage: (msg) => sentMessages.push(msg),
     piScript: `#!/bin/sh
 printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","name":"bash","id":"tc-1","arguments":{"command":"ls"}}]}}'
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"}],"usage":{"input":1,"output":1,"totalTokens":2,"cost":{"total":0}}}}'
+printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"},{"type":"toolCall","id":"tc-complete","name":"complete","arguments":{"outcome":"Success","status":"success"}}],"usage":{"input":1,"output":1,"totalTokens":2,"cost":{"total":0}}}}'
 ${emitAgentEnd()}
 exit 0
 `,
@@ -744,7 +744,7 @@ test("/run non-debug progress consumes derived data without raw messages", async
     piScript: `#!/bin/sh
 printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","name":"bash","id":"tc-1","arguments":{"command":"ls"}}],"provider":"openai","model":"gpt-4o-mini","usage":{"input":2,"output":3,"totalTokens":5,"cost":{"total":0}}}}'
 printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","name":"read","id":"tc-2","arguments":{"path":"/tmp/foo"}},{"type":"toolCall","name":"read","id":"tc-2","arguments":{"path":"/tmp/foo"}}],"provider":"openai","model":"gpt-4o-mini","usage":{"input":4,"output":5,"totalTokens":9,"cost":{"total":0}}}}'
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Feedback:\\nLooks good.\\n\\nOutcome: shipped fix"}],"provider":"openai","model":"gpt-4o-mini","usage":{"input":6,"output":7,"totalTokens":13,"cost":{"total":0}}}}'
+printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Feedback:\\nLooks good.\\n\\nOutcome: shipped fix"},{"type":"toolCall","id":"tc-complete","name":"complete","arguments":{"outcome":"Looks good.","status":"success"}}],"provider":"openai","model":"gpt-4o-mini","usage":{"input":6,"output":7,"totalTokens":13,"cost":{"total":0}}}}'
 ${emitAgentEnd()}
 exit 0
 `,
@@ -764,7 +764,7 @@ exit 0
   const requestId = progressDetails.requestId;
   if (!requestId) throw new Error("requestId missing");
   const state = getProgressState(requestId);
-  expect(state?.toolCount).toBe(2);
+  expect(state?.toolCount).toBe(3);
   expect(state?.inputTokens).toBe(12);
   expect(state?.outputTokens).toBe(15);
   expect(state?.contextTokens).toBe(13);
@@ -784,7 +784,7 @@ test("/run progress refresh does not emit fallback notifications", async () => {
     piScript: `#!/bin/sh
 printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","name":"bash","id":"tc-1","arguments":{"command":"ls"}}]}}'
 printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","name":"read","id":"tc-2","arguments":{"path":"/tmp/x"}}]}}'
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"}],"usage":{"input":1,"output":1,"totalTokens":2,"cost":{"total":0}}}}'
+printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"},{"type":"toolCall","id":"tc-complete","name":"complete","arguments":{"outcome":"Success","status":"success"}}],"usage":{"input":1,"output":1,"totalTokens":2,"cost":{"total":0}}}}'
 ${emitAgentEnd()}
 exit 0
 `,
@@ -806,7 +806,7 @@ test("/run fallback is silent when hasUI is false", async () => {
   const { tool, cwd } = await setupTest({
     piScript: `#!/bin/sh
 printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","name":"bash","id":"tc-1","arguments":{"command":"ls"}}]}}'
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"}],"usage":{"input":1,"output":1,"totalTokens":2,"cost":{"total":0}}}}'
+printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"},{"type":"toolCall","id":"tc-complete","name":"complete","arguments":{"outcome":"Success","status":"success"}}],"usage":{"input":1,"output":1,"totalTokens":2,"cost":{"total":0}}}}'
 ${emitAgentEnd()}
 exit 0
 `,
@@ -844,12 +844,12 @@ test("/run success marks state success with trimmed finalOutput and clears trans
   expect(state?.lastToolPreview).toBeUndefined();
 });
 
-test("/run whitespace-only output treats as no-output for result and progress state", async () => {
+test("/run whitespace-only output keeps no-output result while progress uses outcome", async () => {
   const sentMessages: SendMessageArg[] = [];
   const { tool, cwd } = await setupTest({
     sendMessage: (msg) => sentMessages.push(msg),
     piScript: `#!/bin/sh
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"   "}],"usage":{"input":1,"output":1,"totalTokens":2,"cost":{"total":0}}}}'
+printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"   "},{"type":"toolCall","id":"tc-complete","name":"complete","arguments":{"outcome":"Success","status":"success"}}],"usage":{"input":1,"output":1,"totalTokens":2,"cost":{"total":0}}}}'
 ${emitAgentEnd()}
 exit 0
 `,
@@ -866,7 +866,7 @@ exit 0
   const requestId = requestIdOf(sentMessages);
   const state = getProgressState(requestId);
   expect(state?.status).toBe("success");
-  expect(state?.finalOutput).toBe("(no output)");
+  expect(state?.finalOutput).toBe("completed task");
   expect(state?.lastToolPreview).toBeUndefined();
 });
 
@@ -1013,7 +1013,25 @@ test("/run result dumps subagent summary and feedback keeps semantic one-liner",
     sendMessage: (msg) => sentMessages.push(msg),
     piScript: `#!/bin/sh
 printf '%s\n' '${JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "toolCall", name: "bash", id: "tc-1", arguments: { command: "SECRET_COMMAND" } }] } })}'
-printf '%s\n' '${JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: finalOutput }], usage: { input: 1, output: 1, totalTokens: 2, cost: { total: 0 } } } })}'
+printf '%s\n' '${JSON.stringify({
+      type: "message_end",
+      message: {
+        role: "assistant",
+        content: [
+          { type: "text", text: finalOutput },
+          {
+            type: "toolCall",
+            id: "tc-complete",
+            name: "complete",
+            arguments: {
+              outcome: "Outcome: Updated src/index.ts from raw final output",
+              status: "success",
+            },
+          },
+        ],
+        usage: { input: 1, output: 1, totalTokens: 2, cost: { total: 0 } },
+      },
+    })}'
 ${emitAgentEnd()}
 exit 0
 `,
@@ -1107,7 +1125,7 @@ test("/run context hygiene: sent message content excludes child internals", asyn
   const { tool, cwd } = await setupTest({
     sendMessage: (msg) => sentMessages.push(msg),
     piScript: `#!/bin/sh
-node -e "process.stderr.write('STDERR_SECRET');console.log(JSON.stringify({type:'message_end',message:{role:'assistant',content:[{type:'toolCall',name:'bash',id:'tc-1',arguments:{command:'TOOL_SECRET'}}]}}));console.log(JSON.stringify({type:'tool_result_end',message:{role:'toolResult',content:[{type:'text',text:'TOOL_RESULT_SECRET'}]}}));console.log(JSON.stringify({type:'message_end',message:{role:'assistant',content:[{type:'text',text:'done'}],usage:{input:1,output:1,totalTokens:2,cost:{total:0}}}}));console.log(JSON.stringify({type:'agent_end'}));"
+node -e "process.stderr.write('STDERR_SECRET');console.log(JSON.stringify({type:'message_end',message:{role:'assistant',content:[{type:'toolCall',name:'bash',id:'tc-1',arguments:{command:'TOOL_SECRET'}}]}}));console.log(JSON.stringify({type:'tool_result_end',message:{role:'toolResult',content:[{type:'text',text:'TOOL_RESULT_SECRET'}]}}));console.log(JSON.stringify({type:'message_end',message:{role:'assistant',content:[{type:'text',text:'done'},{type:'toolCall',id:'tc-complete',name:'complete',arguments:{outcome:'Success',status:'success'}}],usage:{input:1,output:1,totalTokens:2,cost:{total:0}}}}));console.log(JSON.stringify({type:'agent_end'}));"
 exit 0
 `,
   });
@@ -1201,7 +1219,7 @@ test("/run accumulates toolCount across multiple distinct tool calls", async () 
 printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","name":"bash","id":"tc-1","arguments":{"command":"ls"}}]}}'
 printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","name":"read","id":"tc-2","arguments":{"path":"/tmp/x"}}]}}'
 printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","name":"write","id":"tc-3","arguments":{"path":"/tmp/y"}}]}}'
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"}],"usage":{"input":1,"output":1,"totalTokens":2,"cost":{"total":0}}}}'
+printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"},{"type":"toolCall","id":"tc-complete","name":"complete","arguments":{"outcome":"Success","status":"success"}}],"usage":{"input":1,"output":1,"totalTokens":2,"cost":{"total":0}}}}'
 ${emitAgentEnd()}
 exit 0
 `,
@@ -1215,7 +1233,7 @@ exit 0
   expect(sentMessages).toHaveLength(2);
   const requestId = requestIdOf(sentMessages);
   const state = getProgressState(requestId);
-  expect(state?.toolCount).toBe(3);
+  expect(state?.toolCount).toBe(4);
   expect(state?.status).toBe("success");
 });
 
@@ -1561,7 +1579,22 @@ test("/run final result renders raw summary and feedback uses semantic content",
   const { tool, cwd } = await setupTest({
     sendMessage: (msg) => sentMessages.push(msg),
     piScript: `#!/bin/sh
-printf '%s\n' '${JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: finalOutput }], usage: { input: 1, output: 1, totalTokens: 2, cost: { total: 0 } } } })}'
+printf '%s\n' '${JSON.stringify({
+      type: "message_end",
+      message: {
+        role: "assistant",
+        content: [
+          { type: "text", text: finalOutput },
+          {
+            type: "toolCall",
+            id: "tc-complete",
+            name: "complete",
+            arguments: { outcome: "noisy stack line", status: "success" },
+          },
+        ],
+        usage: { input: 1, output: 1, totalTokens: 2, cost: { total: 0 } },
+      },
+    })}'
 ${emitAgentEnd()}
 exit 0
 `,

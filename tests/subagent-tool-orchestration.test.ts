@@ -32,6 +32,7 @@ import {
   emitAgentEnd,
   flagValues,
   getSubagentTool,
+  HANG_PI_SCRIPT,
   installFakePi,
   makeBareCtx,
   modelFixture,
@@ -135,7 +136,7 @@ case "$*" in
 esac
 : > "$marker"
 read -r _ <> ${shellQuote(releasePipe)}
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"'"$text"'"}],"usage":{"input":1,"output":1,"totalTokens":2,"cost":{"total":0}}}}'
+printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"'"$text"'"},{"type":"toolCall","id":"tc-complete","name":"complete","arguments":{"outcome":"Success","status":"success"}}],"usage":{"input":1,"output":1,"totalTokens":2,"cost":{"total":0}}}}'
 ${emitAgentEnd()}
 exit 0
 `,
@@ -376,14 +377,7 @@ wait $!
 test("positive-depth subagent tool cancels on registered job abort", async () => {
   const sentMessages: SendMessageArg[] = [];
   const { binDir, cwd } = await setupFakePi();
-  await installFakePi(
-    binDir,
-    `#!/bin/sh
-trap 'exit 0' TERM
-sleep 10 &
-wait $!
-`,
-  );
+  await installFakePi(binDir, HANG_PI_SCRIPT);
   const tool = getSubagentTool({
     sendMessage: (msg) => sentMessages.push(msg),
   });
@@ -666,7 +660,7 @@ Runtime prompt`,
     binDir,
     `#!/bin/sh
 ${CAPTURE_PI_ARGS_SH}
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"}],"usage":{"input":1,"output":1,"totalTokens":2,"cost":{"total":0}}}}'
+printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"},{"type":"toolCall","id":"tc-complete","name":"complete","arguments":{"outcome":"Success","status":"success"}}],"usage":{"input":1,"output":1,"totalTokens":2,"cost":{"total":0}}}}'
 ${emitAgentEnd()}
 exit 0
 `,
@@ -812,14 +806,7 @@ No registry prompt`,
 test("subagent tool abort cancels the background job", async () => {
   const sentMessages: SendMessageArg[] = [];
   const { binDir, cwd } = await setupFakePi();
-  await installFakePi(
-    binDir,
-    `#!/bin/sh
-trap 'exit 0' TERM
-sleep 10 &
-wait $!
-`,
-  );
+  await installFakePi(binDir, HANG_PI_SCRIPT);
   const tool = getSubagentTool({
     sendMessage: (msg) => sentMessages.push(msg),
   });
@@ -1043,7 +1030,7 @@ describe("lifecycle accounting details and terminal reconciliation", () => {
       piScript: `#!/bin/sh
 printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","name":"bash","id":"tc-1","arguments":{"command":"ls"}}],"usage":{"input":10,"output":5,"cacheRead":2,"cacheWrite":1,"totalTokens":18,"cost":{"total":0.25}}}}'
 printf '%s\n' '{"type":"tool_result_end","message":{"role":"toolResult","toolCallId":"tc-1","content":[{"type":"text","text":"ok"}]}}'
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","name":"read","id":"tc-2","arguments":{"path":"README.md"}},{"type":"text","text":"done"}],"usage":{"input":4,"output":6,"cacheRead":0,"cacheWrite":0,"totalTokens":10,"cost":{"total":0.10}}}}'
+printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","name":"read","id":"tc-2","arguments":{"path":"README.md"}},{"type":"text","text":"done"},{"type":"toolCall","id":"tc-complete","name":"complete","arguments":{"outcome":"Success","status":"success"}}],"usage":{"input":4,"output":6,"cacheRead":0,"cacheWrite":0,"totalTokens":10,"cost":{"total":0.10}}}}'
 ${emitAgentEnd()}
 exit 0
 `,
@@ -1140,11 +1127,7 @@ exit 0
     const cancelMessages: SendMessageArg[] = [];
     const { tool: cancelTool, cwd: cancelCwd } = await setupTest({
       sendMessage: (msg) => cancelMessages.push(msg),
-      piScript: `#!/bin/sh
-trap 'exit 0' TERM
-sleep 10 &
-wait $!
-`,
+      piScript: HANG_PI_SCRIPT,
     });
     process.env.PI_SUBAGENT_DEPTH = "1";
     const controller = new AbortController();
@@ -1193,7 +1176,7 @@ case "$*" in
   *) child_id="nested-child-d0" ;;
 esac
 printf '%s\n' '{"type":"tool_execution_update","toolCallId":"tc-nested","toolName":"subagent","args":{},"partialResult":{"content":[{"type":"text","text":"running"}],"details":{"mode":"single","agentScope":"both","projectAgentsDir":null,"results":[{"agent":"worker","instanceName":"nested-fox","agentSource":"user","task":"","exitCode":0,"finalOutput":"","stderr":"","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"cost":0,"contextTokens":0,"turns":0}}],"usageTree":{"id":"'"$child_id"'","agent":"worker","instanceName":"nested-fox","ordinal":1,"startedAt":1000,"status":"running","usage":{"input":7,"output":3,"cacheRead":0,"cacheWrite":0,"cost":0.01,"turns":1},"children":[]}}}}'
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"}],"usage":{"input":10,"output":5,"cacheRead":0,"cacheWrite":0,"cost":{"total":0.02}}}}'
+printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"},{"type":"toolCall","id":"tc-complete","name":"complete","arguments":{"outcome":"Success","status":"success"}}],"usage":{"input":10,"output":5,"cacheRead":0,"cacheWrite":0,"cost":{"total":0.02}}}}'
 ${emitAgentEnd()}
 exit 0
 `,

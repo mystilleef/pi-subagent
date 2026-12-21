@@ -2,21 +2,32 @@ import { expect, test } from "bun:test";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { TextContent } from "@earendil-works/pi-ai";
-import type { AgentToolResult } from "@earendil-works/pi-coding-agent";
+import type {
+  AgentToolResult,
+  ExtensionContext,
+} from "@earendil-works/pi-coding-agent";
+import {
+  formatAgentFailure,
+  MISSING_COMPLETE_REASON,
+} from "../src/child/complete-outcome.js";
 import { SUBAGENT_RESULT_CONTRACT } from "../src/child/prompt-contract.js";
 import { listRunJobs } from "../src/orchestration/run-registry.js";
+import { queryInstanceUsage } from "../src/orchestration/usage-ledger.js";
 import { getProgressState } from "../src/progress/progress.js";
 import type { SubagentDetails } from "../src/shared/types.js";
 import type { SendMessageArg } from "./helpers.js";
 import {
   CAPTURE_PI_ARGS_SH,
+  createDefaultFakeTheme,
   emitAgentEnd,
+  emitDoneWithComplete,
   emitMessageEnd,
   flagValues,
   getSubagentTool,
   installFakePi,
   makeAssistantMessage,
   makeBareCtx,
+  makeMessageRenderOptions,
   readCapturedArgs,
   requestIdOf,
   runTool,
@@ -68,7 +79,7 @@ test("subagent tool accepts omitted task", async () => {
   const { tool, cwd } = await setupTest({
     piScript: `#!/bin/sh
 ${CAPTURE_PI_ARGS_SH}
-${emitMessageEnd(makeAssistantMessage("done"))}
+${emitDoneWithComplete()}
 ${emitAgentEnd([])}
 exit 0
 `,
@@ -93,7 +104,7 @@ test("subagent tool injects current result format", async () => {
   const { tool, cwd } = await setupTest({
     piScript: `#!/bin/sh
 ${CAPTURE_PI_ARGS_SH}
-${emitMessageEnd(makeAssistantMessage("done"))}
+${emitDoneWithComplete()}
 ${emitAgentEnd([])}
 exit 0
 `,
@@ -124,7 +135,7 @@ test("subagent tool with custom tools allows child to call complete", async () =
           type: "toolCall",
           id: "tc-custom-complete",
           name: "complete",
-          arguments: { outcome: "custom tools completed" },
+          arguments: { outcome: "custom tools completed", status: "success" },
         },
       ],
     },
@@ -192,7 +203,7 @@ test("subagent tool sends result card when fake pi emits agent_end but stays ali
   const { tool, cwd } = await setupTest({
     sendMessage: (msg) => sentMessages.push(msg),
     piScript: `#!/bin/sh
-${emitMessageEnd(makeAssistantMessage("done"))}
+${emitDoneWithComplete()}
 ${emitAgentEnd([])}
 case "$*" in
   *agent-end-no-exit*) sleep 10 ;;
@@ -220,7 +231,7 @@ test("subagent tool hides agent_end_timeout metadata outside debug", async () =>
   const { tool, cwd } = await setupTest({
     sendMessage: (msg) => sentMessages.push(msg),
     piScript: `#!/bin/sh
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Outcome: completed after timeout"}],"api":"fake","provider":"fake","model":"fake","usage":{"input":1,"output":1,"totalTokens":2,"cost":{"total":0}}}}'
+printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Outcome: completed after timeout"},{"type":"toolCall","id":"tc-complete","name":"complete","arguments":{"outcome":"Outcome: completed after timeout","status":"success"}}],"api":"fake","provider":"fake","model":"fake","usage":{"input":1,"output":1,"totalTokens":2,"cost":{"total":0}}}}'
 ${emitAgentEnd([])}
 sleep 10
 `,
@@ -252,7 +263,7 @@ test("subagent tool falls back to agent_end messages", async () => {
   await installFakePi(
     binDir,
     `#!/bin/sh
-printf '%s\n' '{"type":"agent_end","messages":[{"role":"assistant","content":[{"type":"text","text":"from agent_end"}],"usage":{"input":2,"output":3,"totalTokens":5,"cost":{"total":0.01}}}]}'
+printf '%s\n' '{"type":"agent_end","messages":[{"role":"assistant","content":[{"type":"text","text":"from agent_end"},{"type":"toolCall","id":"tc-complete","name":"complete","arguments":{"outcome":"Success","status":"success"}}],"usage":{"input":2,"output":3,"totalTokens":5,"cost":{"total":0.01}}}]}'
 exit 0
 `,
   );
@@ -275,7 +286,15 @@ test("subagent tool keeps long semantic parent fields without truncation", async
     type: "message_end",
     message: {
       role: "assistant",
-      content: [{ type: "text", text: finalOutput }],
+      content: [
+        { type: "text", text: finalOutput },
+        {
+          type: "toolCall",
+          id: "tc-complete",
+          name: "complete",
+          arguments: { outcome: "Success", status: "success" },
+        },
+      ],
       usage: { input: 1, output: 1, totalTokens: 2, cost: { total: 0.001 } },
     },
   });
@@ -310,7 +329,15 @@ test("subagent tool returns semantic parent text while preserving full details",
     type: "message_end",
     message: {
       role: "assistant",
-      content: [{ type: "text", text: finalOutput }],
+      content: [
+        { type: "text", text: finalOutput },
+        {
+          type: "toolCall",
+          id: "tc-complete",
+          name: "complete",
+          arguments: { outcome: "Success", status: "success" },
+        },
+      ],
       model: "gpt-4",
       usage: { input: 3, output: 4, totalTokens: 7, cost: { total: 0.002 } },
     },
@@ -423,7 +450,7 @@ test("subagent tool leaves context window unknown for unknown metadata", async (
   await installFakePi(
     binDir,
     `#!/bin/sh
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Outcome: hello"}],"provider":"unknown-provider","model":"unknown-model","usage":{"input":10,"output":20,"totalTokens":30,"cost":{"total":0.001}}}}'
+printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Outcome: hello"},{"type":"toolCall","id":"tc-complete","name":"complete","arguments":{"outcome":"Success","status":"success"}}],"provider":"unknown-provider","model":"unknown-model","usage":{"input":10,"output":20,"totalTokens":30,"cost":{"total":0.001}}}}'
 ${emitAgentEnd()}
 exit 0
 `,
@@ -445,7 +472,7 @@ test("subagent tool accumulates toolCount in progress state", async () => {
     `#!/bin/sh
 printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","name":"bash","id":"1","arguments":{"command":"ls"}}]}}'
 printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","name":"read","id":"2","arguments":{"path":"/tmp/x"}}]}}'
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"}],"usage":{"input":1,"output":1,"totalTokens":2,"cost":{"total":0}}}}'
+printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"},{"type":"toolCall","id":"tc-complete","name":"complete","arguments":{"outcome":"Success","status":"success"}}],"usage":{"input":1,"output":1,"totalTokens":2,"cost":{"total":0}}}}'
 ${emitAgentEnd()}
 exit 0
 `,
@@ -456,7 +483,7 @@ exit 0
   await runTool(tool, { agent: "hang", task: "test" }, makeBareCtx(cwd));
   await waitForSentMessageCount(sentMessages, 2);
   const requestId = requestIdOf(sentMessages);
-  expect(getProgressState(requestId)?.toolCount).toBe(2);
+  expect(getProgressState(requestId)?.toolCount).toBe(3);
   expect(getProgressState(requestId)?.status).toBe("success");
 });
 
@@ -562,7 +589,7 @@ test("subagent tool debug hygiene: child messages stay in details only for debug
     binDir,
     `#!/bin/sh
 printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","name":"bash","id":"tc-1","arguments":{"command":"SECRET_DEBUG"}}]}}'
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Outcome: hello"}],"model":"gpt-4","usage":{"input":1,"output":1,"totalTokens":2,"cost":{"total":0}}}}'
+printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Outcome: hello"},{"type":"toolCall","id":"tc-complete","name":"complete","arguments":{"outcome":"Success","status":"success"}}],"model":"gpt-4","usage":{"input":1,"output":1,"totalTokens":2,"cost":{"total":0}}}}'
 ${emitAgentEnd()}
 printf '%s\n' 'STDERR_DEBUG' >&2
 exit 0
@@ -635,7 +662,7 @@ test("subagent tool logs unknown event diagnostics only for authorized debug", a
 printf '%s\n' '{"type":"future_event","payload":1}'
 printf '%s\n' '{ not json }'
 printf '\n'
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Outcome: diagnostics"}]}}'
+printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Outcome: diagnostics"},{"type":"toolCall","id":"tc-complete","name":"complete","arguments":{"outcome":"Success","status":"success"}}]}}'
 ${emitAgentEnd([])}
 exit 0
 `,
@@ -712,7 +739,7 @@ test("subagent tool successful run with complete tool preserves outcome in detai
           type: "toolCall",
           id: "tc-complete-1",
           name: "complete",
-          arguments: { outcome: "Successfully done" },
+          arguments: { outcome: "Successfully done", status: "success" },
         },
       ],
     },
@@ -772,7 +799,10 @@ test("subagent tool with tool-only complete preserves outcome with empty finalOu
           type: "toolCall",
           id: "tc-complete-2",
           name: "complete",
-          arguments: { outcome: "Only completed without text" },
+          arguments: {
+            outcome: "Only completed without text",
+            status: "success",
+          },
         },
       ],
     },
@@ -826,7 +856,10 @@ test("subagent tool failure keeps existing content/error semantics with no outco
           type: "toolCall",
           id: "tc-complete-3",
           name: "complete",
-          arguments: { outcome: "Failed outcome but it will be ignored" },
+          arguments: {
+            outcome: "Failed outcome but it will be ignored",
+            status: "success",
+          },
         },
       ],
     },
@@ -869,3 +902,152 @@ exit 1
   expect(resultText).toStartWith("(failed) ");
   expect(resultText).toContain("Failed with errors.");
 });
+
+function notifyContext(
+  cwd: string,
+  notices: Array<{ message: string; level: string }>,
+): ExtensionContext {
+  return {
+    ...makeBareCtx(cwd),
+    ui: {
+      notify: (message: string, level: string) =>
+        notices.push({ message, level }),
+    },
+  } as unknown as ExtensionContext;
+}
+
+test("subagent tool reported failure notifies, sends parent text and agrees on error status", async () => {
+  const notices: Array<{ message: string; level: string }> = [];
+  const sentMessages: SendMessageArg[] = [];
+  const appendEntries: Array<{ customType: string; data: unknown }> = [];
+  const assistant = JSON.stringify({
+    type: "message_end",
+    message: {
+      role: "assistant",
+      content: [
+        { type: "text", text: "Partial work remains." },
+        {
+          type: "toolCall",
+          id: "tc-fail",
+          name: "complete",
+          arguments: {
+            outcome: "missing required spec",
+            status: "failure",
+          },
+        },
+      ],
+      usage: { input: 1, output: 1, totalTokens: 2, cost: { total: 0 } },
+    },
+  });
+  const { tool, cwd } = await setupTest({
+    sendMessage: (msg) => sentMessages.push(msg),
+    appendEntry: (customType, data) => appendEntries.push({ customType, data }),
+    piScript: `#!/bin/sh
+printf '%s\\n' ${shellQuote(assistant)}
+${emitAgentEnd([])}
+exit 0
+`,
+  });
+  await runTool(
+    tool,
+    { agent: "hang", task: "missing spec" },
+    notifyContext(cwd, notices),
+  );
+  await waitForSentMessageCount(sentMessages, 2);
+  const requestId = requestIdOf(sentMessages);
+  expect(notices).toEqual([
+    { message: "Agent failed: missing required spec", level: "error" },
+  ]);
+  const resultMessage = sentMessages.at(-1);
+  expect(resultMessage?.customType).toBe("subagent-result");
+  expect(resultMessage?.content).toBe(
+    "(failed) Agent failed: missing required spec\n\nPartial work remains.",
+  );
+  const details = resultMessage?.details as SubagentDetails;
+  expect(details.results[0]?.outcome).toBeUndefined();
+  expect(details.results[0]?.errorMessage).toBe(
+    "Agent failed: missing required spec",
+  );
+  expect(details.usageTree?.status).toBe("error");
+  expect(queryInstanceUsage(requestId)?.instance.status).toBe("error");
+  expect(getProgressState(requestId)?.status).toBe("error");
+  expect(getProgressState(requestId)?.errorText).toBe(
+    "Agent failed: missing required spec",
+  );
+  expect(appendEntries).toHaveLength(1);
+  const persisted = appendEntries[0]?.data as {
+    run?: { status?: string } | undefined;
+  };
+  expect(persisted.run?.status).toBe("error");
+  const renderer = tool.registeredMessageRenderers.get("subagent-result");
+  if (!renderer) throw new Error("subagent-result renderer missing");
+  const rendered = renderer(
+    resultMessage as Parameters<typeof renderer>[0],
+    makeMessageRenderOptions(),
+    createDefaultFakeTheme() as Parameters<typeof renderer>[2],
+  ) as unknown as { render: (width: number) => string[] };
+  const renderedText = rendered.render(200).join("\n");
+  expect(renderedText).toContain("[error]✗[/error]");
+  expect(renderedText).toContain("[toolErrorBg]");
+});
+
+test.each([
+  {
+    name: "with result text",
+    assistantText: "Some result text.",
+    expectedContent:
+      "(failed) Agent failed: Subagent ended without calling complete.\n\nSome result text.",
+  },
+  {
+    name: "without result text",
+    assistantText: undefined,
+    expectedContent:
+      "(failed) Agent failed: Subagent ended without calling complete.",
+  },
+])(
+  "subagent tool missing report notifies and sends parent text $name",
+  async (row) => {
+    const notices: Array<{ message: string; level: string }> = [];
+    const sentMessages: SendMessageArg[] = [];
+    const messageLine =
+      row.assistantText === undefined
+        ? `${emitAgentEnd([])}`
+        : `${emitMessageEnd(makeAssistantMessage(row.assistantText))}\n${emitAgentEnd([])}`;
+    const { tool, cwd } = await setupTest({
+      sendMessage: (msg) => sentMessages.push(msg),
+      piScript: `#!/bin/sh
+${messageLine}
+exit 0
+`,
+    });
+    await runTool(
+      tool,
+      { agent: "hang", task: "no complete" },
+      notifyContext(cwd, notices),
+    );
+    await waitForSentMessageCount(sentMessages, 2);
+    const requestId = requestIdOf(sentMessages);
+    expect(notices).toEqual([
+      {
+        message: formatAgentFailure(MISSING_COMPLETE_REASON),
+        level: "error",
+      },
+    ]);
+    const resultMessage = sentMessages.at(-1);
+    expect(resultMessage?.content).toBe(row.expectedContent);
+    const details = resultMessage?.details as SubagentDetails;
+    expect(details.results[0]?.outcome).toBeUndefined();
+    expect(details.results[0]?.errorMessage).toBe(
+      formatAgentFailure(MISSING_COMPLETE_REASON),
+    );
+    expect(details.usageTree?.status).toBe("error");
+    expect(queryInstanceUsage(requestId)?.instance.status).toBe("error");
+    expect(getProgressState(requestId)?.status).toBe("error");
+    expect(getProgressState(requestId)?.errorText).toBe(
+      "Agent failed: Subagent ended without calling complete",
+    );
+    if (row.assistantText === undefined) {
+      expect(resultMessage?.content).not.toContain("\n\n");
+    }
+  },
+);

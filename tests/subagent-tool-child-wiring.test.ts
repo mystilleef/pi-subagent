@@ -23,7 +23,7 @@ import {
   CAPTURE_ARGS_PI_SCRIPT,
   CAPTURE_PI_ARGS_SH,
   emitAgentEnd,
-  emitMessageEnd,
+  emitDoneWithComplete,
   flagValues,
   getSubagentTool,
   installFakePi,
@@ -70,7 +70,7 @@ test("subagent tool captures pi output including usage and model", async () => {
   await installFakePi(
     binDir,
     `#!/bin/sh
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Outcome: hello"}],"provider":"openai","model":"gpt-4o-mini","usage":{"input":10,"output":20,"totalTokens":30,"cost":{"total":0.001}}}}'
+printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Outcome: hello"},{"type":"toolCall","id":"tc-complete","name":"complete","arguments":{"outcome":"Success","status":"success"}}],"provider":"openai","model":"gpt-4o-mini","usage":{"input":10,"output":20,"totalTokens":30,"cost":{"total":0.001}}}}'
 ${emitAgentEnd()}
 exit 0
 `,
@@ -199,7 +199,7 @@ No-sampling agent prompt`,
     `#!/bin/sh
 ${CAPTURE_PI_ARGS_SH}
 printf '%s\\n' "$PI_SAMPLING_PARAMS" > env_sampling.txt
-printf '%s\\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"}],"usage":{"input":1,"output":1,"totalTokens":2,"cost":{"total":0}}}}'
+printf '%s\\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"},{"type":"toolCall","id":"tc-complete","name":"complete","arguments":{"outcome":"Success","status":"success"}}],"usage":{"input":1,"output":1,"totalTokens":2,"cost":{"total":0}}}}'
 ${emitAgentEnd()}
 exit 0
 `,
@@ -411,7 +411,7 @@ No-sampling agent prompt`,
     binDir,
     `#!/bin/sh
 printf '%s\\n' "$PI_SAMPLING_PARAMS" > env_sampling.txt
-printf '%s\\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"}],"usage":{"input":1,"output":1,"totalTokens":2,"cost":{"total":0}}}}'
+printf '%s\\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"},{"type":"toolCall","id":"tc-complete","name":"complete","arguments":{"outcome":"Success","status":"success"}}],"usage":{"input":1,"output":1,"totalTokens":2,"cost":{"total":0}}}}'
 ${emitAgentEnd()}
 exit 0
 `,
@@ -478,7 +478,7 @@ Full feature prompt.`,
     binDir,
     `#!/bin/sh
 ${CAPTURE_PI_ARGS_SH}
-printf '%s\\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"}],"usage":{"input":1,"output":1,"totalTokens":2,"cost":{"total":0}}}}'
+printf '%s\\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"},{"type":"toolCall","id":"tc-complete","name":"complete","arguments":{"outcome":"Success","status":"success"}}],"usage":{"input":1,"output":1,"totalTokens":2,"cost":{"total":0}}}}'
 ${emitAgentEnd()}
 exit 0
 `,
@@ -591,7 +591,7 @@ No skills prompt.`,
     binDir,
     `#!/bin/sh
 ${CAPTURE_PI_ARGS_SH}
-printf '%s\\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"}],"usage":{"input":1,"output":1,"totalTokens":2,"cost":{"total":0}}}}'
+printf '%s\\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"},{"type":"toolCall","id":"tc-complete","name":"complete","arguments":{"outcome":"Success","status":"success"}}],"usage":{"input":1,"output":1,"totalTokens":2,"cost":{"total":0}}}}'
 ${emitAgentEnd()}
 exit 0
 `,
@@ -698,7 +698,7 @@ test("tool path named extensions resolves and passes to child with first-seen or
     sendMessage: (msg) => sentMessages.push(msg),
     piScript: `#!/bin/sh
 ${CAPTURE_PI_ARGS_SH}
-printf '%s\\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"}],"usage":{"input":1,"output":1,"totalTokens":2,"cost":{"total":0}}}}'
+printf '%s\\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"},{"type":"toolCall","id":"tc-complete","name":"complete","arguments":{"outcome":"Success","status":"success"}}],"usage":{"input":1,"output":1,"totalTokens":2,"cost":{"total":0}}}}'
 ${emitAgentEnd([])}
 exit 0
 `,
@@ -990,7 +990,7 @@ test("subagent tool replace_prompt true uses --system-prompt and keeps contract 
   const { tool, cwd, agentDir } = await setupTest({
     piScript: `#!/bin/sh
 ${CAPTURE_PI_ARGS_SH}
-${emitMessageEnd(makeAssistantMessage("done"))}
+${emitDoneWithComplete()}
 ${emitAgentEnd([])}
 exit 0
 `,
@@ -1099,11 +1099,11 @@ await runGrandchild("gc-2", "second grandchild");
 if [ "$PI_SUBAGENT_DEPTH" = "1" ]; then
   printf '%s\\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"spawning children"}],"usage":{"input":11,"output":4,"cacheRead":0,"cacheWrite":0,"totalTokens":15,"cost":{"total":0.03}}}}'
   ${shellQuote(process.execPath)} run ${shellQuote(childRunnerPath)}
-  printf '%s\\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"all done"}],"usage":{"input":9,"output":6,"cacheRead":0,"cacheWrite":0,"totalTokens":15,"cost":{"total":0.02}}}}'
+  printf '%s\\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"all done"},{"type":"toolCall","id":"tc-complete","name":"complete","arguments":{"outcome":"Success","status":"success"}}],"usage":{"input":9,"output":6,"cacheRead":0,"cacheWrite":0,"totalTokens":15,"cost":{"total":0.02}}}}'
   ${emitAgentEnd()}
   exit 0
 fi
-printf '%s\\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"leaf done"}],"usage":{"input":7,"output":3,"cacheRead":0,"cacheWrite":0,"totalTokens":10,"cost":{"total":0.01}}}}'
+printf '%s\\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"leaf done"},{"type":"toolCall","id":"tc-complete","name":"complete","arguments":{"outcome":"Success","status":"success"}}],"usage":{"input":7,"output":3,"cacheRead":0,"cacheWrite":0,"totalTokens":10,"cost":{"total":0.01}}}}'
 ${emitAgentEnd()}
 exit 0
 `,
@@ -1209,6 +1209,15 @@ test("tool_result_end and agent_end message replay deliver subagent usageTrees i
     timestamp: 2_000,
   };
   const finalAssistantMsg = makeAssistantMessage("finished replay", {
+    content: [
+      { type: "text", text: "finished replay" },
+      {
+        type: "toolCall",
+        id: "tc-complete",
+        name: "complete",
+        arguments: { outcome: "Success", status: "success" },
+      },
+    ],
     usage: {
       input: 8,
       output: 2,

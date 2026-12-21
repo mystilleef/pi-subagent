@@ -52,52 +52,104 @@ test("SUBAGENT_RESULT_CONTRACT includes completion and result preservation instr
   expect(SUBAGENT_RESULT_CONTRACT).toMatch(
     /multiple.*complete calls|multiple `complete` calls/i,
   );
+  expect(SUBAGENT_RESULT_CONTRACT).toContain('status: "success"');
+  expect(SUBAGENT_RESULT_CONTRACT).toContain('status: "failure"');
+  expect(SUBAGENT_RESULT_CONTRACT).toMatch(
+    /success.*only when.*accomplished the task completely/i,
+  );
+  expect(SUBAGENT_RESULT_CONTRACT).toMatch(/unmet requirements/i);
+  expect(SUBAGENT_RESULT_CONTRACT).toMatch(/preconditions/i);
+  expect(SUBAGENT_RESULT_CONTRACT).toMatch(/blockers/i);
+  expect(SUBAGENT_RESULT_CONTRACT).toMatch(/partial work/i);
+  expect(SUBAGENT_RESULT_CONTRACT).toMatch(/shortfall/i);
+  expect(SUBAGENT_RESULT_CONTRACT).toMatch(/naming the reason/i);
 });
 
-test("completeTool parameters require outcome string", () => {
+test("completeTool exposes name, label, and description", () => {
   expect(completeTool.name).toBe("complete");
   expect(completeTool.label).toBe("Complete");
   expect(completeTool.description).toBeDefined();
+});
+
+test("completeTool prompt requires the final call at the attempt end for success and failure", () => {
+  const prompt = [
+    completeTool.description ?? "",
+    completeTool.promptSnippet ?? "",
+    ...(completeTool.promptGuidelines ?? []),
+  ].join("\n");
+  expect(prompt).toMatch(/end of the attempt/i);
+  expect(prompt).toMatch(/whether the task succeeded or failed/i);
+  expect(prompt).not.toMatch(/after completing the task/i);
 });
 
 test("completeParams is exported and equals completeTool.parameters by reference", () => {
   expect(completeParams).toBe(completeTool.parameters);
 });
 
-test("completeTool parameters reject missing, non-string, empty, and whitespace-only outcomes", () => {
+test("completeTool parameters require nonblank outcome and known status", () => {
   const check = (input: unknown) => Value.Check(completeParams, input);
 
-  // Valid outcomes
-  expect(check({ outcome: "Successfully done" })).toBe(true);
-  expect(check({ outcome: "a" })).toBe(true);
-  expect(check({ outcome: "Valid string with spaces" })).toBe(true);
+  // Valid completions
+  expect(check({ outcome: "Successfully done", status: "success" })).toBe(true);
+  expect(check({ outcome: "a", status: "failure" })).toBe(true);
+  expect(
+    check({ outcome: "Valid string with spaces", status: "success" }),
+  ).toBe(true);
 
   // Invalid outcomes
-  expect(check({})).toBe(false); // missing
-  expect(check({ outcome: 123 })).toBe(false); // non-string (number)
-  expect(check({ outcome: true })).toBe(false); // non-string (boolean)
-  expect(check({ outcome: "" })).toBe(false); // empty
-  expect(check({ outcome: "   " })).toBe(false); // whitespace-only
-  expect(check({ outcome: "\n" })).toBe(false); // whitespace-only with newline
-  expect(check({ outcome: " \n " })).toBe(false); // whitespace-only multi-line
+  expect(check({ status: "success" })).toBe(false); // missing outcome
+  expect(check({ outcome: 123, status: "success" })).toBe(false); // non-string
+  expect(check({ outcome: true, status: "success" })).toBe(false); // boolean
+  expect(check({ outcome: "", status: "success" })).toBe(false); // empty
+  expect(check({ outcome: "   ", status: "success" })).toBe(false); // whitespace
+  expect(check({ outcome: "\n", status: "success" })).toBe(false); // newline
+  expect(check({ outcome: " \n ", status: "success" })).toBe(false); // multiline
+
+  // Invalid statuses
+  expect(check({ outcome: "Successfully done" })).toBe(false); // missing
+  expect(check({ outcome: "Successfully done", status: "partial" })).toBe(
+    false,
+  );
+  expect(check({ outcome: "Successfully done", status: "SUCCESS" })).toBe(
+    false,
+  );
+  expect(check({ outcome: "Successfully done", status: "" })).toBe(false);
+  expect(check({ outcome: "Successfully done", status: null })).toBe(false);
+  expect(check({ outcome: "Successfully done", status: 1 })).toBe(false);
+  expect(check(null)).toBe(false);
 });
 
-test("completeTool execute returns correct payload and terminate: true", async () => {
-  const result = await completeTool.execute(
-    "call-1",
-    { outcome: "Successfully done" },
-    new AbortController().signal,
-    undefined,
-    {} as unknown as ExtensionToolContext,
-  );
-  expect(result.terminate).toBe(true);
-  expect(result.details?.outcome).toBe("Successfully done");
-  const content = result.content?.[0] as
-    | { type: string; text?: string }
-    | undefined;
-  expect(content?.type).toBe("text");
-  expect(content?.text).toBe("Successfully done");
+test("completeTool sends status to providers as a plain string enum", () => {
+  const wire = JSON.parse(JSON.stringify(completeTool.parameters));
+
+  expect(wire.required).toContain("status");
+  expect(wire.properties.status).toEqual({
+    type: "string",
+    enum: ["success", "failure"],
+    description: expect.any(String),
+  });
 });
+
+test.each(["success", "failure"] as const)(
+  "completeTool execute preserves content, details and termination for %s",
+  async (status) => {
+    const outcome = `Outcome for ${status}`;
+    const result = await completeTool.execute(
+      "call-1",
+      { outcome, status },
+      new AbortController().signal,
+      undefined,
+      {} as unknown as ExtensionToolContext,
+    );
+    expect(result.terminate).toBe(true);
+    expect(result.details).toEqual({ outcome });
+    const content = result.content?.[0] as
+      | { type: string; text?: string }
+      | undefined;
+    expect(content?.type).toBe("text");
+    expect(content?.text).toBe(outcome);
+  },
+);
 
 describe("complete-extension default export", () => {
   test("default export is a function registering the complete tool", () => {
@@ -135,7 +187,7 @@ describe("JSON Event Fixtures / Outcome Extraction", () => {
     {
       name: "extracts outcome from toolResult details",
       piScript: `#!/bin/sh
-printf '%s\\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","id":"tc-1","name":"complete","arguments":{"outcome":"A beautiful outcome"}}]}}'
+printf '%s\\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","id":"tc-1","name":"complete","arguments":{"outcome":"A beautiful outcome","status":"success"}}]}}'
 printf '%s\\n' '{"type":"tool_result_end","message":{"role":"toolResult","toolCallId":"tc-1","details":{"outcome":"A beautiful outcome"}}}'
 ${emitAgentEnd([])}
 exit 0
@@ -145,7 +197,7 @@ exit 0
     {
       name: "extracts outcome from call arguments without requiring toolResult",
       piScript: `#!/bin/sh
-printf '%s\\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","id":"tc-1","name":"complete","arguments":{"outcome":"Assistant outcome"}}]}}'
+printf '%s\\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","id":"tc-1","name":"complete","arguments":{"outcome":"Assistant outcome","status":"success"}}]}}'
 ${emitAgentEnd([])}
 exit 0
 `,
@@ -154,9 +206,9 @@ exit 0
     {
       name: "handles multiple complete calls - latest valid wins",
       piScript: `#!/bin/sh
-printf '%s\\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","id":"tc-1","name":"complete","arguments":{"outcome":"First outcome"}}]}}'
+printf '%s\\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","id":"tc-1","name":"complete","arguments":{"outcome":"First outcome","status":"success"}}]}}'
 printf '%s\\n' '{"type":"tool_result_end","message":{"role":"toolResult","toolCallId":"tc-1","details":{"outcome":"First outcome"}}}'
-printf '%s\\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","id":"tc-2","name":"complete","arguments":{"outcome":"Second outcome"}}]}}'
+printf '%s\\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","id":"tc-2","name":"complete","arguments":{"outcome":"Second outcome","status":"success"}}]}}'
 printf '%s\\n' '{"type":"tool_result_end","message":{"role":"toolResult","toolCallId":"tc-2","details":{"outcome":"Second outcome"}}}'
 ${emitAgentEnd([])}
 exit 0
@@ -166,7 +218,7 @@ exit 0
     {
       name: "extracts outcome from call arguments even when complete toolResult is isError",
       piScript: `#!/bin/sh
-printf '%s\\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","id":"tc-1","name":"complete","arguments":{"outcome":"Errored outcome"}}]}}'
+printf '%s\\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","id":"tc-1","name":"complete","arguments":{"outcome":"Errored outcome","status":"success"}}]}}'
 printf '%s\\n' '{"type":"tool_result_end","message":{"role":"toolResult","toolCallId":"tc-1","isError":true,"details":{"outcome":"Errored outcome"}}}'
 ${emitAgentEnd([])}
 exit 0
@@ -176,9 +228,9 @@ exit 0
     {
       name: "latest successful blank/missing details uses same-call valid arguments instead of older outcomes",
       piScript: `#!/bin/sh
-printf '%s\\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","id":"tc-1","name":"complete","arguments":{"outcome":"First outcome"}}]}}'
+printf '%s\\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","id":"tc-1","name":"complete","arguments":{"outcome":"First outcome","status":"success"}}]}}'
 printf '%s\\n' '{"type":"tool_result_end","message":{"role":"toolResult","toolCallId":"tc-1","details":{"outcome":"First outcome"}}}'
-printf '%s\\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","id":"tc-2","name":"complete","arguments":{"outcome":"Second outcome"}}]}}'
+printf '%s\\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","id":"tc-2","name":"complete","arguments":{"outcome":"Second outcome","status":"success"}}]}}'
 printf '%s\\n' '{"type":"tool_result_end","message":{"role":"toolResult","toolCallId":"tc-2","details":{"outcome":""}}}'
 ${emitAgentEnd([])}
 exit 0
@@ -188,9 +240,9 @@ exit 0
     {
       name: "returns latest complete call arguments even when toolResult is error",
       piScript: `#!/bin/sh
-printf '%s\\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","id":"tc-1","name":"complete","arguments":{"outcome":"First valid outcome"}}]}}'
+printf '%s\\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","id":"tc-1","name":"complete","arguments":{"outcome":"First valid outcome","status":"success"}}]}}'
 printf '%s\\n' '{"type":"tool_result_end","message":{"role":"toolResult","toolCallId":"tc-1","details":{"outcome":"First valid outcome"}}}'
-printf '%s\\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","id":"tc-2","name":"complete","arguments":{"outcome":"Second errored outcome"}}]}}'
+printf '%s\\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","id":"tc-2","name":"complete","arguments":{"outcome":"Second errored outcome","status":"success"}}]}}'
 printf '%s\\n' '{"type":"tool_result_end","message":{"role":"toolResult","toolCallId":"tc-2","isError":true,"details":{"outcome":"Second errored outcome"}}}'
 printf '%s\\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Done with errored complete"}]}}'
 ${emitAgentEnd([])}
@@ -220,7 +272,7 @@ exit 0
     {
       name: "extracts tool-only completion (no assistant companion text message)",
       piScript: `#!/bin/sh
-printf '%s\\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","id":"tc-complete-only","name":"complete","arguments":{"outcome":"Tool-only outcome text"}}]}}'
+printf '%s\\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","id":"tc-complete-only","name":"complete","arguments":{"outcome":"Tool-only outcome text","status":"success"}}]}}'
 printf '%s\\n' '{"type":"tool_result_end","message":{"role":"toolResult","toolCallId":"tc-complete-only","details":{"outcome":"Tool-only outcome text"}}}'
 ${emitAgentEnd([])}
 exit 0
@@ -231,7 +283,7 @@ exit 0
     {
       name: "extracts outcome and preserves raw finalOutput (assistant companion text message present)",
       piScript: `#!/bin/sh
-printf '%s\\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"My helper response text."},{"type":"toolCall","id":"tc-complete-asst","name":"complete","arguments":{"outcome":"Companion outcome text"}}]}}'
+printf '%s\\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"My helper response text."},{"type":"toolCall","id":"tc-complete-asst","name":"complete","arguments":{"outcome":"Companion outcome text","status":"success"}}]}}'
 printf '%s\\n' '{"type":"tool_result_end","message":{"role":"toolResult","toolCallId":"tc-complete-asst","details":{"outcome":"Companion outcome text"}}}'
 ${emitAgentEnd([])}
 exit 0
@@ -260,7 +312,7 @@ exit 0
 
   test("handles blank/non-string outcomes by ignoring them", async () => {
     const piScript = `#!/bin/sh
-printf '%s\\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Assistant result text."},{"type":"toolCall","id":"tc-1","name":"complete","arguments":{"outcome":"   "}}]}}'
+printf '%s\\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Assistant result text."},{"type":"toolCall","id":"tc-1","name":"complete","arguments":{"outcome":"   ","status":"success"}}]}}'
 ${emitAgentEnd([])}
 exit 0
 `;
@@ -310,7 +362,7 @@ exit 0
 
   test("outcome is undefined on aborted child process run", async () => {
     const piScript = `#!/bin/sh
-printf '%s\\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","id":"tc-1","name":"complete","arguments":{"outcome":"Aborted outcome"}}]}}'
+printf '%s\\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","id":"tc-1","name":"complete","arguments":{"outcome":"Aborted outcome","status":"success"}}]}}'
 printf '%s\\n' '{"type":"tool_result_end","message":{"role":"toolResult","toolCallId":"tc-1","details":{"outcome":"Aborted outcome"}}}'
 ${emitAgentEnd([])}
 exit 0
@@ -338,7 +390,7 @@ exit 0
 
   test("outcome is undefined on failed child process run", async () => {
     const piScript = `#!/bin/sh
-printf '%s\\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","id":"tc-1","name":"complete","arguments":{"outcome":"Failed script outcome"}}]}}'
+printf '%s\\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","id":"tc-1","name":"complete","arguments":{"outcome":"Failed script outcome","status":"success"}}]}}'
 printf '%s\\n' '{"type":"tool_result_end","message":{"role":"toolResult","toolCallId":"tc-1","details":{"outcome":"Failed script outcome"}}}'
 exit 1
 `;
@@ -362,7 +414,7 @@ exit 1
     {
       name: "failed child process with complete message preserves exitCode and error representation",
       piScript: `#!/bin/sh
-printf '%s\\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","id":"tc-1","name":"complete","arguments":{"outcome":"Should not be extracted"}}]}}'
+printf '%s\\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","id":"tc-1","name":"complete","arguments":{"outcome":"Should not be extracted","status":"success"}}]}}'
 printf '%s\\n' '{"type":"tool_result_end","message":{"role":"toolResult","toolCallId":"tc-1","details":{"outcome":"Should not be extracted"}}}'
 echo "critical stderr message" >&2
 exit 1

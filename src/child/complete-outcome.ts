@@ -1,24 +1,40 @@
 import type { Message } from "@earendil-works/pi-ai";
 import { Value } from "typebox/value";
-import { completeParams } from "./complete-extension.js";
+import { type CompleteStatus, completeParams } from "./complete-extension.js";
 
-export function getOutcomeString(source: unknown): string | undefined {
+export interface CompleteReport {
+  outcome: string;
+  status: CompleteStatus;
+}
+
+export const MISSING_COMPLETE_REASON =
+  "Subagent ended without calling complete.";
+export const AGENT_FAILED_PREFIX = "Agent failed: ";
+
+export function formatAgentFailure(reason: string): string {
+  return `${AGENT_FAILED_PREFIX}${reason}`;
+}
+
+export function getCompleteReport(source: unknown): CompleteReport | undefined {
   if (Value.Check(completeParams, source)) {
-    return source.outcome.trim();
+    return { outcome: source.outcome.trim(), status: source.status };
   }
   return undefined;
 }
 
 /**
- * Extracts the latest valid outcome from complete tool call arguments in messages.
+ * Extracts the latest schema-valid completion report from complete tool call
+ * arguments in messages.
  *
- * Reads from call arguments (message_end) rather than tool results (tool_result_end)
- * because tool_result_end is unreliable when terminate: true causes pi to exit before
- * delivering it. Call arguments are always delivered via message_end.
+ * Prefers call arguments over tool results (tool_result_end): `terminate: true`
+ * can exit pi before delivering tool_result_end. Arguments arrive via
+ * `message_end` streaming or the `agent_end` snapshot rebuild when streaming
+ * misses them. Invalid calls—including missing or unknown status—never mask an
+ * earlier valid call.
  */
 export function getLatestOutcomeFromMessages(
   messages: Message[] | undefined,
-): string | undefined {
+): CompleteReport | undefined {
   if (!messages?.length) return undefined;
   for (let i = messages.length - 1; i >= 0; i--) {
     const msg = messages[i];
@@ -27,8 +43,8 @@ export function getLatestOutcomeFromMessages(
       const part = msg.content[j];
       if (part?.type !== "toolCall") continue;
       if (part.name !== "complete" || !part.id) continue;
-      const outcome = getOutcomeString(part.arguments);
-      if (outcome) return outcome;
+      const report = getCompleteReport(part.arguments);
+      if (report) return report;
     }
   }
   return undefined;

@@ -1,4 +1,5 @@
 import type { Message } from "@earendil-works/pi-ai";
+import { AGENT_FAILED_PREFIX } from "../child/complete-outcome.js";
 import type { TerminationMetadata } from "../child/termination.js";
 import {
   formatSubagentResultForParent,
@@ -29,8 +30,12 @@ export type DetailsOptions = {
 export function createSubagentError(result: SingleResult): Error {
   const formatted = formatSubagentResultForParent(result);
   const errorMessage = result.errorMessage?.trim();
-  if (errorMessage && errorMessage !== TOOL_RESULT_FAILED_MESSAGE)
-    return new Error(`Agent ${result.stopReason || "failed"}: ${errorMessage}`);
+  if (errorMessage && errorMessage !== TOOL_RESULT_FAILED_MESSAGE) {
+    const message = errorMessage.startsWith(AGENT_FAILED_PREFIX)
+      ? errorMessage
+      : `Agent ${result.stopReason || "failed"}: ${errorMessage}`;
+    return new Error(message);
+  }
   const msg =
     formatted ||
     result.stderr ||
