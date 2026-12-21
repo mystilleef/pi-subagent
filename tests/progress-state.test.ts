@@ -2371,3 +2371,71 @@ describe("ordinal preservation in progress projections", () => {
     resetProgressStore();
   });
 });
+
+describe("lastUpdatedAt freshness", () => {
+  afterEach(() => {
+    jest.setSystemTime();
+  });
+
+  test("createProgressState initializes lastUpdatedAt to startTime", () => {
+    jest.setSystemTime(1000);
+    createProgressState("fresh-init", "agent-a", "task a");
+    const state = getProgressState("fresh-init");
+    expect(state?.startTime).toBe(1000);
+    expect(state?.lastUpdatedAt).toBe(1000);
+  });
+
+  test("patchProgressState refreshes lastUpdatedAt while running", () => {
+    jest.setSystemTime(1000);
+    createProgressState("fresh-running", "agent-a", "task a");
+
+    jest.setSystemTime(2500);
+    patchProgressState("fresh-running", { toolCount: 1 });
+    expect(getProgressState("fresh-running")?.lastUpdatedAt).toBe(2500);
+
+    jest.setSystemTime(4200);
+    patchProgressState("fresh-running", {
+      lastToolPreview: "bash: ls",
+      lastUpdatedAt: 123,
+    });
+    expect(getProgressState("fresh-running")?.lastUpdatedAt).toBe(4200);
+  });
+
+  test.each([
+    {
+      name: "finalizeProgressState",
+      finish: (id: string) => finalizeProgressState(id, "done"),
+    },
+    {
+      name: "failProgressState",
+      finish: (id: string) => failProgressState(id, "child failed"),
+    },
+    {
+      name: "cancelProgressState",
+      finish: (id: string) => cancelProgressState(id, "user aborted"),
+    },
+  ])(
+    "$name and post-terminal patchProgressState preserve lastUpdatedAt",
+    ({ finish }) => {
+      jest.setSystemTime(1000);
+      createProgressState("fresh-term", "agent-a", "task a");
+
+      jest.setSystemTime(2500);
+      patchProgressState("fresh-term", { toolCount: 1 });
+      expect(getProgressState("fresh-term")?.lastUpdatedAt).toBe(2500);
+
+      jest.setSystemTime(6000);
+      finish("fresh-term");
+      expect(getProgressState("fresh-term")?.lastUpdatedAt).toBe(2500);
+      expect(getProgressState("fresh-term")?.durationMs).toBe(5000);
+
+      jest.setSystemTime(9500);
+      patchProgressState("fresh-term", {
+        toolCount: 2,
+        lastToolPreview: "read: stale",
+      });
+      expect(getProgressState("fresh-term")?.lastUpdatedAt).toBe(2500);
+      expect(getProgressState("fresh-term")?.lastToolPreview).toBeUndefined();
+    },
+  );
+});

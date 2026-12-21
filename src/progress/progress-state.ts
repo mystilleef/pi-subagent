@@ -56,6 +56,7 @@ export interface SubagentProgressState {
   taskPreview: string;
   status: ProgressStatus;
   startTime: number;
+  lastUpdatedAt?: number | undefined;
   durationMs?: number | undefined;
   activeToolActivity?: ToolActivity | undefined;
   lastToolPreview?: string | undefined;
@@ -106,6 +107,7 @@ export function createProgressState(
     taskPreview: makeTaskPreview(task),
     status: "running",
     startTime,
+    lastUpdatedAt: startTime,
     toolCount: 0,
   });
 }
@@ -158,7 +160,7 @@ export function patchProgressState(
     store.set(requestId, stripTransientFields(merged));
     return;
   }
-  store.set(requestId, merged);
+  store.set(requestId, { ...merged, lastUpdatedAt: Date.now() });
 }
 
 function storeTerminalProgressState(
