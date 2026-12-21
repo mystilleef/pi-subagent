@@ -26,8 +26,9 @@
 - Orchestration owns lifecycle policy, `RunJob` records, module-level
   usage-ledger accounting, the `/run-after` queue, progress seeding,
   parent updates, result messaging, and completion alerts.
-- Child runtime owns `Pi` invocation, prompt setup, event parsing,
-  mutable result accumulation, cancellation, and process-tree cleanup.
+- Child runtime owns `Pi` invocation, prompt setup, LF-framed parsing of
+  three consumed session events, cross-run message accumulation,
+  cancellation, settlement-only grace, and process-tree cleanup.
 - Projection layers (`progress`, `output`) turn runtime and ledger state
   into sanitized details, tool payloads, unified status cards, `/jobs`
   and `/stats` boards, latest-batch status counts, the delayed jobs line,
@@ -48,12 +49,16 @@
    nested launches await completion for parent tool output.
 5. Child setup resolves prompt, skills, extensions, model settings, and
    thinking display before `JSON`-mode `Pi` execution.
-6. Event handling appends or rebuilds messages, derives tool activity,
-   updates usage/output, extracts child `SubagentDetails.usageTree`
-   snapshots from native partial (`tool_execution_update`) and terminal
-   (`subagent` `toolResult`) channels, projects role-tagged live
-   activity pieces, renders bounded trees on expanded progress cards,
-   and emits sanitized incremental details.
+6. Event handling consumes only `message_end`, `tool_execution_update`,
+   and `agent_settled` over LF-framed records. The parent appends each
+   `message_end` message once across every child run, updates
+   usage/output and tool errors, and ignores `agent_end` snapshots.
+   `tool_execution_update` partials derive tool activity and, with
+   `subagent` `toolResult` messages, supply child
+   `SubagentDetails.usageTree`; `agent_settled` arms the one-shot grace
+   timer. Progress projects role-tagged live activity pieces, renders
+   bounded trees on expanded progress cards, and emits sanitized
+   incremental details.
 7. Child finalization decides success or failure; terminal routing maps
    that verdict or a cancellation to progress status, reconciles and
    snapshots `SubagentDetails.usageTree`, persists depth-zero root
@@ -100,10 +105,12 @@
   trust gate, scheduling split, session `FIFO` of queued tasks
   (`run-queue`), merged cancel signal, progress ownership, result
   routing, and alert policy.
-- **Child runtime**: `Pi` arguments, temporary prompt lifecycle, `JSON`
-  event stream, raw messages, native partial/terminal `usageTree`
-  extraction, completion verdict, runtime limits, sleep inhibition, and
-  termination.
+- **Child runtime**: `Pi` arguments, temporary prompt lifecycle,
+  LF-framed `JSON` event stream consuming three session events,
+  cross-run message accumulation, native partial/terminal `usageTree`
+  extraction, `complete` extension (reminder and threshold-compaction
+  cancellation), completion verdict, runtime limits, sleep inhibition,
+  settlement-only grace, and termination.
 - **Progress and output**: unified card assembly (`renderCard`,
   `renderStatusCard`) with expanded card reuse (`renderProgressBox`),
   centralized semantic styling (`semantic-style`), `notifyBoard` board
@@ -139,6 +146,8 @@
 - Keep live activity path shortening and role tagging display-only in
   `activity-display`; never mutate stored `ToolActivity` or
   `activityText`, and evaluate `SENSITIVE_PATTERN` before shortening.
+- Match each `tool_execution_update` to its call by `toolCallId`, never by
+  tool name or position: parallel calls interleave their updates.
 - Preserve `ToolActivity` nesting. Flattening loses delegated-child
   visibility.
 - Route card layout through `renderCard`/`renderStatusCard`, board
@@ -159,15 +168,30 @@
   when a text response ends the run without a valid `complete` call.
   Prefer it over `agent_before_settle`, which starts a separate run.
   Drop text from the reminder reply, since the last
-  assistant text becomes the result.
-- Treat `agent_settled` as graceful-termination trigger, not immediate
-  success; `agent_end` triggers it only once a valid `complete` report
-  exists. Pi may still retry or compact after `agent_end`, and
-  `willRetry` omits overflow recovery. Route process shutdown through
-  child termination helpers, including tree escalation.
-- Each retry or overflow recovery starts another agent run, and an
-  `agent_end` snapshot covers only its own run. Replace the current
-  run's messages (`currentRunStart`) and keep earlier runs.
+  assistant text becomes the result. Cancel `session_before_compact`
+  only when `reason` reads `threshold` after a non-error `complete` tool
+  result, so a child finishing above the compaction threshold sends no
+  summary request; overflow recovery, manual compaction, and the
+  one-shot reminder still work.
+- Consume only `message_end`, `tool_execution_update`, and
+  `agent_settled` from the child stream; ignore `agent_end` and every
+  other event. Derive the consumed wire types from pi's
+  `AgentSessionEvent` union so unknown event names fail `bun check`.
+- Frame stdout records solely at LF, drop one optional CR before LF,
+  preserve split UTF-8 and `U+2028`/`U+2029` inside records, skip
+  malformed records, keep debug diagnostics, and process a final
+  unterminated record on stdout end.
+- Accumulate every `message_end` message once across all runs of one
+  child, preserving earlier text, usage, and tool errors through retries
+  and overflow recovery. Ignore `agent_end` snapshots and perform no
+  snapshot replay or run-boundary message rebuild.
+- Start the grace timer only on `agent_settled`, once per child, using
+  `DEFAULT_AGENT_END_GRACE_MS` (`1000` ms) unless
+  `PI_SUBAGENT_AGENT_END_GRACE_MS` overrides it. `agent_end` never
+  triggers shutdown. Route process shutdown through child termination
+  helpers, including tree escalation. A child that stalls before
+  `agent_settled`, even after a valid `complete` report, has no timer and
+  runs until `/cancel-subagent` or host abort ends it.
 - Decide success once, in `finalizeResult` (`applyCompletionVerdict`).
   Cards, `/jobs`, usage, alerts, and the run queue read that verdict
   through `hasSubagentFailed` and progress status; never derive it
@@ -181,9 +205,11 @@
   4. Existing `errorMessage` or unresolved tool error: failure with the
      existing message.
   5. No valid `complete` call: failure.
-- An `agent_end_timeout` termination exits `0` when the run produced output or an
-  outcome, else `1`. Spawn errors, `error` or `aborted` stop reasons,
-  and an existing `errorMessage` skip that adjustment.
+- An `agent_end_timeout` termination, armed only by `agent_settled`,
+  exits `0` when the run produced output or an outcome, else `1`, so a
+  reported success survives forced shutdown after settlement. Spawn
+  errors, `error` or `aborted` stop reasons, and an existing
+  `errorMessage` skip that adjustment.
 - Settle the run queue once wherever a root job leaves the registry
   (lifecycle completion, pre-launch cancellation, failed preparation). A
   success emptying the registry schedules one next-tick launch of the
@@ -201,9 +227,9 @@
 - Assume one session per extension instance: pi reloads extensions per
   session runtime and turns the old instance's API stale after
   `session_shutdown`; the ledger keeps no session identity.
-- Propagate descendant snapshots solely through native
-  `tool_execution_update` (partial details) and `subagent` `toolResult`
-  (terminal details) channels; attach subtrees by request `id`
+- Propagate descendant usage trees solely through native
+  `tool_execution_update` partials and `subagent` `toolResult` messages
+  delivered via `message_end`; attach subtrees by request `id`
   independently of `ToolActivity` nesting.
 - Enforce the `50`-explicit-node bound (`MAX_USAGE_SNAPSHOT_NODES`) on
   serialized `SubagentDetails.usageTree` and persisted `subagent-usage`
@@ -221,8 +247,9 @@
 
 - **Launch behavior**: extend orchestration while maintaining thin
   adapters.
-- **Child event**: extend parser, runtime accumulation, progress
-  projection, sanitizer, and renderer chain together.
+- **Child event**: extend the pi-derived parser, LF record framing,
+  runtime accumulation, progress projection, sanitizer, and renderer
+  chain together.
 - **Result field**: extend shared contracts before child, orchestration,
   and presentation consumers.
 - **Card, board, or activity surface**: extend `semantic-style` roles,
