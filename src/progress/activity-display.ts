@@ -136,6 +136,30 @@ function leadPieces(delegate: Delegate | undefined): DisplayPiece[] {
   ];
 }
 
+type VisibleActivity = Exclude<ActivityDisplay, { kind: "hidden" }>;
+
+function actionPiece(described: VisibleActivity): DisplayPiece {
+  return described.kind === "thinking"
+    ? { role: "inferred", text: THINKING_TEXT }
+    : { role: "tool", text: described.tool };
+}
+
+/** Shared width guard, redaction check, and clipping for activity projections. */
+function projectActivityPieces(
+  activity: ToolActivity | undefined,
+  maxChars: number,
+  build: (described: VisibleActivity) => DisplayPiece[],
+): DisplayPiece[] {
+  if (maxChars <= 0) return [];
+  const described = describeActivity(activity);
+  if (described.kind === "hidden")
+    return clipDisplayPieces(
+      [{ role: "inferred", text: HIDDEN_TEXT }],
+      maxChars,
+    );
+  return clipDisplayPieces(build(described), maxChars);
+}
+
 /**
  * Projects a ToolActivity chain into role-tagged display pieces within a
  * visible-width budget: `[… › ][<identity> › ]<action>`, where `<action>`
@@ -149,27 +173,26 @@ export function renderToolActivityPieces(
   maxChars: number,
   anchors: PathAnchors = PROCESS_PATH_ANCHORS,
 ): DisplayPiece[] {
-  if (maxChars <= 0) return [];
-  const described = describeActivity(activity);
-  if (described.kind === "hidden")
-    return clipDisplayPieces(
-      [{ role: "inferred", text: HIDDEN_TEXT }],
-      maxChars,
-    );
-  const lead = leadPieces(described.delegate);
-  if (described.kind === "thinking")
-    return clipDisplayPieces(
-      [...lead, { role: "inferred", text: THINKING_TEXT }],
-      maxChars,
-    );
-  const prefix: DisplayPiece[] = [
-    ...lead,
-    { role: "tool", text: described.tool },
-  ];
-  return clipDisplayPieces(
-    fitTarget(prefix, described.target, maxChars, anchors),
-    maxChars,
-  );
+  return projectActivityPieces(activity, maxChars, (described) => {
+    const prefix = [...leadPieces(described.delegate), actionPiece(described)];
+    return described.kind === "tool"
+      ? fitTarget(prefix, described.target, maxChars, anchors)
+      : prefix;
+  });
+}
+
+/**
+ * Projects a ToolActivity chain into its abridged leaf action within a
+ * visible-width budget: `<tool>`, `thinking`, or `(hidden)`. Omits delegate
+ * leads, arguments, targets, and path shortening; stored text stays untouched.
+ */
+export function renderToolActionPieces(
+  activity: ToolActivity | undefined,
+  maxChars: number,
+): DisplayPiece[] {
+  return projectActivityPieces(activity, maxChars, (described) => [
+    actionPiece(described),
+  ]);
 }
 
 /**

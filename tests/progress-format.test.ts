@@ -1,9 +1,10 @@
-import { describe, expect, jest, mock, test } from "bun:test";
+import { describe, expect, jest, mock, spyOn, test } from "bun:test";
 import * as realOs from "node:os";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import {
   keepsActivityAction,
   type PathAnchors,
+  renderToolActionPieces,
   renderToolActivityPieces,
 } from "../src/progress/activity-display.js";
 import {
@@ -19,6 +20,7 @@ import {
   formatLiveElapsed,
   formatUsageTreePieces,
   identityPieces,
+  REDACTED_PLACEHOLDER,
   renderToolActivity,
   SENSITIVE_PATTERN,
 } from "../src/progress/progress-format.js";
@@ -2472,6 +2474,172 @@ describe("T-003 Protect, shorten, and bound activity targets", () => {
     expect(
       renderActivityText({ toolName: "bash", inputSummary: "bash: a/b/c" }, 6),
     ).toBe("bash");
+  });
+});
+
+describe("renderToolActionPieces", () => {
+  test.each([
+    {
+      name: "drops tool arguments and target path",
+      activity: {
+        toolName: "bash",
+        inputSummary: "bash: rm -rf /tmp/some.txt",
+      },
+      expected: [{ role: "tool", text: "bash" }],
+    },
+    {
+      name: "extracts tool name from flattened tool hop with target",
+      activity: {
+        toolName: "tool",
+        inputSummary: "read: /etc/hosts",
+      },
+      expected: [{ role: "tool", text: "read" }],
+    },
+    {
+      name: "keeps non-sensitive flattened tool hop without separator",
+      activity: {
+        toolName: "tool",
+        inputSummary: "grep",
+      },
+      expected: [{ role: "tool", text: "grep" }],
+    },
+    {
+      name: "renders thinking for undefined activity",
+      activity: undefined,
+      expected: [{ role: "inferred", text: "thinking" }],
+    },
+    {
+      name: "renders thinking for subagent-only leaf",
+      activity: {
+        toolName: "subagent",
+        inputSummary: "subagent: scout",
+        instanceName: "swift-otter",
+        ordinal: 2,
+      },
+      expected: [{ role: "inferred", text: "thinking" }],
+    },
+    {
+      name: "renders hidden for redacted placeholder",
+      activity: {
+        toolName: "bash",
+        inputSummary: REDACTED_PLACEHOLDER,
+      },
+      expected: [{ role: "inferred", text: "(hidden)" }],
+    },
+    {
+      name: "renders hidden for argument-free sensitive flattened hop",
+      activity: {
+        toolName: "tool",
+        inputSummary: "secret-token",
+      },
+      expected: [{ role: "inferred", text: "(hidden)" }],
+    },
+    {
+      name: "omits sensitive target while keeping named tool",
+      activity: {
+        toolName: "bash",
+        inputSummary: "bash: cat secret-token.yaml",
+      },
+      expected: [{ role: "tool", text: "bash" }],
+    },
+    {
+      name: "collapses nested delegate chain to leaf tool action",
+      activity: {
+        toolName: "subagent",
+        inputSummary: "subagent: plan",
+        instanceName: "outer-fox",
+        ordinal: 2,
+        child: {
+          toolName: "subagent",
+          inputSummary: "subagent: build",
+          instanceName: "inner-owl",
+          child: {
+            toolName: "bash",
+            inputSummary: "bash: bun test",
+          },
+        },
+      },
+      expected: [{ role: "tool", text: "bash" }],
+    },
+    {
+      name: "collapses nested delegate chain to thinking when leaf is delegate",
+      activity: {
+        toolName: "subagent",
+        inputSummary: "subagent: plan",
+        instanceName: "outer-fox",
+        child: {
+          toolName: "subagent",
+          inputSummary: "subagent: scout",
+          instanceName: "inner-owl",
+        },
+      },
+      expected: [{ role: "inferred", text: "thinking" }],
+    },
+  ] satisfies {
+    name: string;
+    activity: ToolActivity | undefined;
+    expected: DisplayPiece[];
+  }[])("$name", ({ activity, expected }) => {
+    expect(renderToolActionPieces(activity, 80)).toEqual(expected);
+  });
+
+  test.each([0, -1, -5])(
+    "returns empty array for nonpositive budget %p",
+    (maxChars) => {
+      expect(
+        renderToolActionPieces(
+          { toolName: "bash", inputSummary: "bash: ls" },
+          maxChars,
+        ),
+      ).toEqual([]);
+      expect(renderToolActionPieces(undefined, maxChars)).toEqual([]);
+    },
+  );
+
+  test.each([
+    {
+      name: "clips tool name with ellipsis",
+      activity: { toolName: "bash", inputSummary: "bash: ls -la" },
+      maxChars: 3,
+      expected: [{ role: "tool", text: "ba…" }],
+    },
+    {
+      name: "clips thinking with ellipsis",
+      activity: undefined,
+      maxChars: 5,
+      expected: [{ role: "inferred", text: "thin…" }],
+    },
+    {
+      name: "clips hidden placeholder with ellipsis",
+      activity: { toolName: "bash", inputSummary: REDACTED_PLACEHOLDER },
+      maxChars: 4,
+      expected: [{ role: "inferred", text: "(hi…" }],
+    },
+  ] satisfies {
+    name: string;
+    activity: ToolActivity | undefined;
+    maxChars: number;
+    expected: DisplayPiece[];
+  }[])("$name", ({ activity, maxChars, expected }) => {
+    expect(renderToolActionPieces(activity, maxChars)).toEqual(expected);
+  });
+
+  test("skips process cwd and home lookups for absolute path targets", () => {
+    const cwdSpy = spyOn(process, "cwd");
+    const homeSpy = spyOn(realOs, "homedir");
+    try {
+      expect(
+        renderToolActionPieces(
+          { toolName: "read", inputSummary: "read: /home/user/repo/file.ts" },
+          80,
+        ),
+      ).toEqual([{ role: "tool", text: "read" }]);
+      expect(cwdSpy).not.toHaveBeenCalled();
+      expect(homeSpy).not.toHaveBeenCalled();
+    } finally {
+      cwdSpy.mockRestore();
+      homeSpy.mockRestore();
+    }
   });
 });
 
