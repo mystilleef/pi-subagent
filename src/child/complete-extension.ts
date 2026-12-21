@@ -42,6 +42,61 @@ export const completeTool = defineTool({
   },
 });
 
+// Judging the task alone matters: blaming the model for the missing call makes
+// it report finished work as a failure.
+const COMPLETE_REMINDER =
+  'Your previous response stands as the result. Call `complete` now to report it. Judge `status` by the task alone: "success" if that response accomplishes the task, "failure" if it falls short. Calling `complete` late never counts as a shortfall. Any other text gets discarded.';
+
+/**
+ * Reminds the model once when it ends with a text response but never calls
+ * `complete`; a second omission fails the run in the parent.
+ *
+ * Uses `turn_end` because it continues the same agent run. Continuing from
+ * `agent_before_settle` starts a new run after `agent_end`, which triggers the
+ * parent's graceful termination and drops the original response.
+ */
+function registerCompleteReminder(pi: ExtensionAPI): void {
+  let isSettled = false;
+  let isAwaitingReply = false;
+
+  pi.on("turn_end", ({ entries, message, outcome, toolResults }) => {
+    if (outcome !== "completed") return;
+    isAwaitingReply = false;
+    isSettled ||= toolResults.some(
+      (result) => result.toolName === completeTool.name && !result.isError,
+    );
+    if (isSettled || toolResults.length > 0) return;
+    const hasText =
+      message.role === "assistant" &&
+      message.content.some((part) => part.type === "text" && part.text.trim());
+    if (!hasText) return;
+    isSettled = true;
+    isAwaitingReply = true;
+    return {
+      entries: [
+        ...entries,
+        {
+          type: "custom_message",
+          customType: "complete-reminder",
+          content: COMPLETE_REMINDER,
+          display: false,
+        },
+      ],
+      continue: true,
+    };
+  });
+
+  // The parent reports the last assistant text as the result, so stray text in
+  // the reply would replace the original response.
+  pi.on("message_end", ({ message }) => {
+    if (!isAwaitingReply || message.role !== "assistant") return;
+    const content = message.content.filter((part) => part.type !== "text");
+    if (content.length === message.content.length) return;
+    return { message: { ...message, content } };
+  });
+}
+
 export default function (pi: ExtensionAPI) {
   pi.registerTool(completeTool);
+  registerCompleteReminder(pi);
 }

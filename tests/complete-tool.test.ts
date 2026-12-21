@@ -2,6 +2,8 @@ import { describe, expect, test } from "bun:test";
 import type {
   ExtensionAPI,
   ExtensionToolContext,
+  MessageEndEventResult,
+  TurnEndEventResult,
 } from "@earendil-works/pi-coding-agent";
 import { Value } from "typebox/value";
 import registerExtension, {
@@ -151,16 +153,139 @@ test.each(["success", "failure"] as const)(
   },
 );
 
-describe("complete-extension default export", () => {
-  test("default export is a function registering the complete tool", () => {
-    let registeredTool: unknown = null;
-    const mockPi = {
-      registerTool: (tool: unknown) => {
-        registeredTool = tool;
+type ContentPart = { type: string; [key: string]: unknown };
+
+const RESULT_TEXT: ContentPart = { type: "text", text: "The full result" };
+const STRAY_TEXT: ContentPart = { type: "text", text: "Calling complete now" };
+const COMPLETE_CALL: ContentPart = {
+  type: "toolCall",
+  id: "tc-1",
+  name: "complete",
+  arguments: { outcome: "Done", status: "success" },
+};
+
+function assistantMessage(...content: ContentPart[]) {
+  return { role: "assistant", content };
+}
+
+function completeResult(isError: boolean) {
+  return { role: "toolResult", toolName: "complete", isError };
+}
+
+/** Registers the extension on a fake host and exposes its tool and hooks. */
+function registerOnFakeHost() {
+  const tools: unknown[] = [];
+  const handlers = new Map<string, (event: unknown) => unknown>();
+  registerExtension({
+    registerTool: (tool: unknown) => tools.push(tool),
+    on: (event: string, handler: (event: unknown) => unknown) =>
+      handlers.set(event, handler),
+  } as unknown as ExtensionAPI);
+  const emit = (event: string, payload: object) => {
+    const handler = handlers.get(event);
+    if (!handler) throw new Error(`No ${event} handler registered`);
+    return handler(payload);
+  };
+  return {
+    tools,
+    endTurn: (overrides: object = {}) =>
+      emit("turn_end", {
+        entries: [],
+        message: assistantMessage(RESULT_TEXT),
+        outcome: "completed",
+        toolResults: [],
+        ...overrides,
+      }) as TurnEndEventResult | undefined,
+    endMessage: (message: object) =>
+      emit("message_end", { message }) as MessageEndEventResult | undefined,
+  };
+}
+
+test("complete-extension registers the complete tool on load", () => {
+  expect(registerOnFakeHost().tools).toEqual([completeTool]);
+});
+
+describe("complete reminder", () => {
+  test("continues the run with a hidden reminder when a text response skips complete", () => {
+    const priorEntry = { type: "custom", customType: "other-extension" };
+    const result = registerOnFakeHost().endTurn({ entries: [priorEntry] });
+
+    expect(result?.continue).toBe(true);
+    expect(result?.entries).toEqual([
+      priorEntry,
+      {
+        type: "custom_message",
+        customType: "complete-reminder",
+        content: expect.stringContaining("Call `complete` now"),
+        display: false,
       },
-    };
-    registerExtension(mockPi as ExtensionAPI);
-    expect(registeredTool).toBe(completeTool);
+    ] as unknown as NonNullable<TurnEndEventResult["entries"]>);
+  });
+
+  test("stops reminding after one reminder when the model skips complete again", () => {
+    const host = registerOnFakeHost();
+
+    expect(host.endTurn()?.continue).toBe(true);
+    expect(host.endTurn()).toBeUndefined();
+    expect(host.endTurn()).toBeUndefined();
+  });
+
+  test("skips the reminder when an earlier turn completed successfully", () => {
+    const host = registerOnFakeHost();
+
+    host.endTurn({ toolResults: [completeResult(false)] });
+
+    expect(host.endTurn()).toBeUndefined();
+  });
+
+  test("sends the reminder when the only complete call failed", () => {
+    const host = registerOnFakeHost();
+
+    expect(
+      host.endTurn({ toolResults: [completeResult(true)] }),
+    ).toBeUndefined();
+    expect(host.endTurn()?.continue).toBe(true);
+  });
+
+  test.each([
+    { name: "the turn aborted", turn: { outcome: "aborted" } },
+    { name: "the turn errored", turn: { outcome: "error" } },
+    {
+      name: "tool calls already continue the run",
+      turn: { toolResults: [{ role: "toolResult", toolName: "read" }] },
+    },
+    {
+      name: "the response holds only blank text",
+      turn: { message: assistantMessage({ type: "text", text: " \n" }) },
+    },
+  ])("skips the reminder when $name", ({ turn }) => {
+    expect(registerOnFakeHost().endTurn(turn)).toBeUndefined();
+  });
+
+  test.each([
+    { name: "with complete", kept: [COMPLETE_CALL] },
+    { name: "without complete", kept: [] },
+  ])("drops stray text from the reminder reply $name", ({ kept }) => {
+    const host = registerOnFakeHost();
+    host.endTurn();
+
+    const result = host.endMessage(assistantMessage(STRAY_TEXT, ...kept));
+
+    expect(result?.message as unknown).toEqual(assistantMessage(...kept));
+  });
+
+  test("leaves messages unchanged outside the reminder reply", () => {
+    const host = registerOnFakeHost();
+    const response = assistantMessage(RESULT_TEXT);
+
+    expect(host.endMessage(response)).toBeUndefined();
+    host.endTurn();
+    expect(
+      host.endMessage({ role: "custom", content: "reminder" }),
+    ).toBeUndefined();
+    expect(host.endMessage(assistantMessage(COMPLETE_CALL))).toBeUndefined();
+    host.endTurn({ toolResults: [{ role: "toolResult", toolName: "read" }] });
+    expect(host.endMessage(response)).toBeUndefined();
   });
 });
 

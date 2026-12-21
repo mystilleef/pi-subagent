@@ -155,6 +155,12 @@
 - Append completion contract after agent prompt delivery. Outcome
   extraction depends on assistant tool-call arguments, not tool-result
   payloads.
+- Remind a child once, from the `complete` extension's `turn_end` hook,
+  when a text response ends the run without a valid `complete` call.
+  Never continue from `agent_before_settle`: the preceding `agent_end`
+  triggers graceful termination and rebuilds the result without the
+  original response. Drop text from the reminder reply, since the last
+  assistant text becomes the result.
 - Treat `agent_end` as graceful-termination trigger, not immediate
   success. Route process shutdown through child termination helpers,
   including tree escalation.

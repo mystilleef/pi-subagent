@@ -140,7 +140,8 @@ that tool and its instructions. A run fails when:
 
 - The agent reports `status: "failure"` for unmet requirements, a
   blocker, an error, or partial work. Pi shows `Agent failed: <reason>`.
-- The agent ends without a valid `complete` call.
+- The agent ends without a valid `complete` call. When the agent stops
+  after a text response, Pi first sends one reminder.
 - The process fails to start or exits with an error.
 
 Failures appear in result cards, `/jobs`, `/stats`, and alerts, and stop
@@ -476,8 +477,9 @@ decimal, `Infinity`, and non-numeric values fall back to defaults.
 
 **`Subagent ended without calling complete.`:**
 
-- The agent finished without reporting a status, so Pi marks the run
-  failed. Earlier versions counted such runs as successful.
+- The agent finished without reporting a status, even after one
+  reminder, so Pi marks the run failed. Earlier versions counted such
+  runs as successful.
 - Read the result text; the work may still hold up. Otherwise, run the
   task again.
 - If the error keeps returning, choose a model with more reliable tool
