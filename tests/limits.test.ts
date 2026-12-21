@@ -30,11 +30,11 @@ function clearLimitEnv() {
 afterEach(clearLimitEnv);
 
 test("subagent runtime limits parse env values safely", () => {
-  expect(DEFAULT_AGENT_END_GRACE_MS).toBe(250);
+  expect(DEFAULT_AGENT_END_GRACE_MS).toBe(1000);
   expect(DEFAULT_MAX_STDERR_BYTES).toBe(10_000);
   expect(DEFAULT_MAX_SUBAGENT_DEPTH).toBe(5);
   expect(getSubagentRuntimeLimits()).toEqual({
-    agentEndGraceMs: 250,
+    agentEndGraceMs: 1000,
     maxStderrBytes: 10_000,
     maxDepth: 5,
   });
@@ -72,18 +72,18 @@ test("subagent runtime limits fall back for invalid env values", () => {
         PI_SUBAGENT_MAX_STDERR_BYTES: value,
         PI_SUBAGENT_MAX_DEPTH: value,
       }),
-    ).toEqual({ agentEndGraceMs: 250, maxStderrBytes: 10_000, maxDepth: 5 });
+    ).toEqual({ agentEndGraceMs: 1000, maxStderrBytes: 10_000, maxDepth: 5 });
   }
 });
 
 test("subagent runtime max depth clamps above ceiling", () => {
   expect(getSubagentRuntimeLimits({ PI_SUBAGENT_MAX_DEPTH: "10" })).toEqual({
-    agentEndGraceMs: 250,
+    agentEndGraceMs: 1000,
     maxStderrBytes: 10_000,
     maxDepth: 10,
   });
   expect(getSubagentRuntimeLimits({ PI_SUBAGENT_MAX_DEPTH: "11" })).toEqual({
-    agentEndGraceMs: 250,
+    agentEndGraceMs: 1000,
     maxStderrBytes: 10_000,
     maxDepth: 10,
   });
