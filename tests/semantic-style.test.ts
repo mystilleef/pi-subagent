@@ -6,6 +6,8 @@ import {
   stylePieces,
   styleStatusGlyph,
   styleTally,
+  styleWidgetBar,
+  type WidgetBarSeverity,
 } from "../src/output/semantic-style.js";
 import {
   type ProgressStatus,
@@ -29,6 +31,8 @@ describe("style", () => {
     { role: "agent", expected: "[toolTitle]*build*[/toolTitle]" },
     { role: "instance", expected: "[accent]_build_[/accent]" },
     { role: "metadata", expected: "[dim]build[/dim]" },
+    { role: "warning", expected: "[warning]build[/warning]" },
+    { role: "widgetCancelled", expected: "[muted]build[/muted]" },
   ] as const)(
     "applies $role modifiers inside its color",
     ({ role, expected }) => {
@@ -48,6 +52,18 @@ describe("status-driven styles", () => {
     expect(styleBackground(theme, status, "line")).toBe(
       `[${STATUS_BG[status]}]line[/${STATUS_BG[status]}]`,
     );
+  });
+});
+
+describe("styleWidgetBar", () => {
+  test.each<{ severity: WidgetBarSeverity; color: string }>([
+    { severity: "error", color: "error" },
+    { severity: "warning", color: "warning" },
+    { severity: "running", color: "accent" },
+    { severity: "cancelled", color: "muted" },
+    { severity: "success", color: "success" },
+  ])("colors the left bar for $severity with $color", ({ severity, color }) => {
+    expect(styleWidgetBar(theme, severity)).toBe(`[${color}]▎[/${color}]`);
   });
 });
 

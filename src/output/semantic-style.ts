@@ -52,6 +52,8 @@ const ROLE_STYLES = {
   tallyDelimiter: { color: "dim" },
   output: { color: "toolOutput" },
   error: { color: "error" },
+  warning: { color: "warning" },
+  widgetCancelled: { color: "muted" },
   hint: { color: "dim" },
 } as const satisfies Record<string, RoleStyle>;
 
@@ -106,6 +108,39 @@ export function styleBackground(
   line: string,
 ): string {
   return theme.bg(STATUS_BG[status], line);
+}
+
+/** Severity levels for the widget's 1-cell left accent bar. */
+export type WidgetBarSeverity =
+  "error" | "warning" | "running" | "cancelled" | "success";
+
+const WIDGET_BAR_GLYPH = "▎";
+
+const WIDGET_BAR_COLOR = {
+  error: STATUS_COLOR.error,
+  warning: ROLE_STYLES.warning.color,
+  running: STATUS_COLOR.running,
+  cancelled: ROLE_STYLES.widgetCancelled.color,
+  success: STATUS_COLOR.success,
+} as const satisfies Record<WidgetBarSeverity, ThemeColor>;
+
+/** 1-cell left bar colored by widget severity. */
+export function styleWidgetBar(
+  theme: SubagentTheme,
+  severity: WidgetBarSeverity,
+): string {
+  return theme.fg(WIDGET_BAR_COLOR[severity], WIDGET_BAR_GLYPH);
+}
+
+/** Widget status text using `widgetCancelled` (muted) for cancelled jobs. */
+export function styleWidgetStatus(
+  theme: SubagentTheme,
+  status: ProgressStatus,
+  text: string,
+): string {
+  return status === "cancelled"
+    ? style(theme, "widgetCancelled", text)
+    : theme.fg(STATUS_COLOR[status], text);
 }
 
 /** Width-fitted plain tally: `tally` segments joined by `tallyDelimiter`. */
