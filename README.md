@@ -294,7 +294,7 @@ delegation.
 
 ## Security
 
-`Subagents` launch child `pi --json` processes. Agents, tools, and
+`Subagents` launch child `pi --mode json` processes. Agents, tools, and
 extensions run with user permissions, so treat agent definitions like
 executable automation.
 
