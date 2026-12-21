@@ -4,7 +4,10 @@ import type {
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { type Static, Type } from "typebox";
-import { getCachedAgentDiscovery } from "../agent/agent-cache.js";
+import {
+  type AgentDiscoveryCache,
+  getCachedAgentDiscovery,
+} from "../agent/agent-cache.js";
 import type {
   AgentConfig,
   AgentScope,
@@ -35,6 +38,7 @@ import {
   getProgressState,
   markProgressResultPosted,
 } from "../progress/progress.js";
+import type { ProgressStatus } from "../progress/progress-state.js";
 import {
   createSubagentError,
   type DetailsOptions,
@@ -53,11 +57,12 @@ import type {
   SubagentToolResult,
   UsageInstanceNode,
 } from "../shared/types.js";
-import { hasSubagentFailed } from "../shared/utils.js";
+import { errorMessageOf, hasSubagentFailed } from "../shared/utils.js";
 import {
   type JobUsageAccount,
   openJobUsageAccount,
 } from "./job-usage-account.js";
+import { queueNotify, settleRunQueue } from "./run-queue.js";
 import {
   listRunJobs,
   type RunJob,
@@ -158,14 +163,53 @@ function createProgressRenderRequester(
   };
 }
 
+function settleRunQueueAfterRootRemoval(
+  ctx: ExtensionContext,
+  job: RunJob,
+  removed: boolean,
+  status: ProgressStatus | undefined,
+): void {
+  if (!removed || getSubagentDepth() !== 0) return;
+  settleRunQueue({
+    status,
+    drained: listRunJobs().length === 0,
+    agentName: getProgressState(job.requestId)?.agent ?? job.agentName,
+    notify: queueNotify(ctx.ui),
+  });
+}
+
 function cancelStartedJob(
+  ctx: ExtensionContext,
   job: RunJob,
   reason: string,
   usageAccount: JobUsageAccount,
 ): void {
   cancelProgressState(job.requestId, reason);
-  removeRunJob(job.requestId);
+  const removed = removeRunJob(job.requestId);
   usageAccount.finalize("cancelled");
+  settleRunQueueAfterRootRemoval(ctx, job, removed, "cancelled");
+}
+
+/**
+ * Releases a registered job and finalizes its progress and usage when launch
+ * fails before worker handoff. Leaves a job already removed by cancellation
+ * untouched. Settles the FIFO at root removal; queue launches disable
+ * `settleQueueOnLaunchError` and leave the drop to their launcher.
+ */
+function failStartedJob(
+  ctx: ExtensionContext,
+  job: RunJob,
+  error: unknown,
+  usageAccount: JobUsageAccount | undefined,
+  options: SubagentLaunchOptions | undefined,
+): void {
+  const removed = removeRunJob(job.requestId);
+  if (!removed) return;
+  const message = errorMessageOf(error);
+  failProgressState(job.requestId, message);
+  usageAccount?.finalize("error");
+  if (options?.settleQueueOnLaunchError === false) return;
+  settleRunQueueAfterRootRemoval(ctx, job, removed, "error");
 }
 
 /** Posts the terminal result card, which supersedes the progress card. */
@@ -388,7 +432,7 @@ async function runSubagentLifecycle(
   } catch (error) {
     return finishLifecycleFailure(
       lc,
-      error instanceof Error ? error.message : String(error),
+      errorMessageOf(error),
       withUsageTree(
         lc.makeTerminalDetails([]),
         lc.usageAccount.finalize(failureStatus(lc)),
@@ -399,12 +443,11 @@ async function runSubagentLifecycle(
     requestProgressRender();
     const removed = removeRunJob(lc.requestId);
     const state = getProgressState(lc.requestId);
+    const drained = removed && listRunJobs().length === 0;
     if (state) {
-      deliverLifecycleCompletionNotification(
-        state,
-        removed && listRunJobs().length === 0,
-      );
+      deliverLifecycleCompletionNotification(state, drained);
     }
+    settleRunQueueAfterRootRemoval(lc.ctx, lc.job, removed, state?.status);
   }
 }
 
@@ -484,15 +527,57 @@ function confirmProjectAgentRun(
   );
 }
 
-async function prepareSubagentJob(
-  pi: ExtensionAPI,
+export interface SubagentLaunchOptions {
+  /** Project agents directory explicitly approved for this launch. */
+  approvedProjectDir?: string | undefined;
+  /**
+   * Launch-local discovery cache. Queued launches pass a fresh map so
+   * drain-time target and collision lookups read current agent files without
+   * evicting shared entries; omitted launches reuse the shared cache.
+   */
+  discoveryCache?: AgentDiscoveryCache | undefined;
+  /**
+   * Settles the FIFO when preparation fails before worker handoff. Queue
+   * launches pass `false` so their launcher drops pending work as
+   * `failed to launch`.
+   */
+  settleQueueOnLaunchError?: boolean | undefined;
+}
+
+type ResolvedSubagentTarget =
+  | {
+      kind: "ready";
+      agents: AgentConfig[];
+      requested: AgentConfig;
+      debug: boolean;
+      task: string;
+      approvedProjectDir: string | undefined;
+      makeDetails: DetailsBuilder;
+    }
+  | { kind: "not_found"; makeDetails: DetailsBuilder }
+  | { kind: "cancelled"; makeDetails: DetailsBuilder };
+
+/**
+ * Resolves an agent request, obtaining UI trust for project agents before
+ * returning. Shared by `/run-after` enqueue and job preparation so both paths
+ * validate, trust, and debug-gate identically. A project agent resolving from
+ * the explicitly approved directory skips the confirmation prompt; any
+ * differently sourced or located project agent prompts normally. Dequeued
+ * launches pass a launch-local `discoveryCache` so re-resolution reads current
+ * agent files.
+ */
+export async function resolveSubagentTarget(
   ctx: ExtensionContext,
   params: Static<typeof SubagentParams>,
   hostSignal: AbortSignal | undefined,
-  hostOnUpdate?: AgentToolUpdateCallback<SubagentDetails>,
-): Promise<PrepareSubagentJobResult> {
+  options?: SubagentLaunchOptions,
+): Promise<ResolvedSubagentTarget> {
   const agentScope: AgentScope = params.agentScope ?? "both";
-  const discovery = await getCachedAgentDiscovery(ctx.cwd, agentScope);
+  const discovery = await getCachedAgentDiscovery(
+    ctx.cwd,
+    agentScope,
+    options?.discoveryCache,
+  );
   const agents = discovery.agents;
   const debug = isDebugDetailsAuthorized(params.debug === true);
   const makeDetails = createDetailsBuilder(
@@ -504,52 +589,45 @@ async function prepareSubagentJob(
   if (!requested) return { kind: "not_found", makeDetails };
   if (hostSignal?.aborted) return { kind: "cancelled", makeDetails };
   const task = params.task?.trim() ?? "";
-  if (needsProjectAgentConfirmation(ctx, requested)) {
+  const projectDir = discovery.projectAgentsDir ?? undefined;
+  let approvedProjectDir = options?.approvedProjectDir;
+  if (
+    needsProjectAgentConfirmation(ctx, requested) &&
+    approvedProjectDir !== projectDir
+  ) {
     const confirmed = await confirmProjectAgentRun(
       ctx,
       requested,
       discovery.projectAgentsDir,
     );
     if (!confirmed) return { kind: "cancelled", makeDetails };
+    approvedProjectDir = projectDir;
   }
-  if (requested.source === "project") {
-    const userAgents = await getCachedAgentDiscovery(ctx.cwd, "user");
-    const hasUserCollision = userAgents.agents.some(
-      (a) => a.name === requested.name,
-    );
-    if (hasUserCollision) {
-      pi.sendMessage({
-        customType: "subagent-progress",
-        content: `Using project agent "${requested.name}"; user agent with same name also exists.`,
-        display: true,
-        details: {},
-      });
-    }
-  }
-  const parentModel = ctx.model
-    ? { provider: ctx.model.provider, id: ctx.model.id }
-    : undefined;
-  const parentThinking = pi.getThinkingLevel() as ThinkingLevel;
-  const requestId = crypto.randomUUID();
-  const instanceName = generateSubagentInstanceName();
-  const controller = new AbortController();
-  const job: RunJob = registerRunJob({
-    requestId,
-    agentName: params.agent,
-    instanceName,
-    controller,
-    startedAt: Date.now(),
-  });
-  const usageAccount = openJobUsageAccount(pi, {
-    requestId,
-    agent: params.agent,
-    instanceName,
-    startedAt: job.startedAt,
-  });
-  const initialOrdinal = usageAccount.snapshot()?.ordinal;
-  const mergedSignal = hostSignal
-    ? AbortSignal.any([hostSignal, job.controller.signal])
-    : job.controller.signal;
+  return {
+    kind: "ready",
+    agents,
+    requested,
+    debug,
+    task,
+    approvedProjectDir,
+    makeDetails,
+  };
+}
+
+/**
+ * Per-job details projections: terminal stamping, usage-tree snapshotting, and
+ * the live projection that records self usage before snapshotting.
+ */
+function createJobDetailsBuilders(
+  makeDetails: DetailsBuilder,
+  usageAccount: JobUsageAccount,
+  instanceName: string,
+  initialOrdinal: number | undefined,
+): {
+  makeLiveDetails: DetailsBuilder;
+  makeTerminalDetails: DetailsBuilder;
+  makeSnapshotDetails: DetailsBuilder;
+} {
   const makeTerminalDetails: DetailsBuilder = (results, options) =>
     makeDetails(
       results.map((result) => ({
@@ -570,50 +648,158 @@ async function prepareSubagentJob(
     }
     return makeSnapshotDetails(results, options);
   };
-  createProgressState(
-    requestId,
-    params.agent,
-    task,
-    instanceName,
-    initialOrdinal,
+  return { makeLiveDetails, makeTerminalDetails, makeSnapshotDetails };
+}
+
+/** Surfaces project-over-user agent name collisions before the launch. */
+async function announceProjectAgentCollision(
+  pi: ExtensionAPI,
+  ctx: ExtensionContext,
+  requested: AgentConfig,
+  discoveryCache: AgentDiscoveryCache | undefined,
+): Promise<void> {
+  const userAgents = await getCachedAgentDiscovery(
+    ctx.cwd,
+    "user",
+    discoveryCache,
   );
+  const hasUserCollision = userAgents.agents.some(
+    (a) => a.name === requested.name,
+  );
+  if (!hasUserCollision) return;
   pi.sendMessage({
     customType: "subagent-progress",
-    content: "",
+    content: `Using project agent "${requested.name}"; user agent with same name also exists.`,
     display: true,
-    details: { agent: params.agent, instanceName, requestId },
+    details: {},
   });
-  const requestProgressRender = createProgressRenderRequester(ctx, requestId);
-  if (mergedSignal.aborted) {
-    cancelStartedJob(job, job.cancelReason ?? "Aborted", usageAccount);
-    requestProgressRender();
-    return { kind: "cancelled", makeDetails: makeSnapshotDetails };
-  }
-  return {
-    kind: "ready",
-    lc: {
+}
+
+interface RunStart {
+  requestId: string;
+  instanceName: string;
+  parentModel: { provider: string; id: string } | undefined;
+  parentThinking: ThinkingLevel;
+  job: RunJob;
+}
+
+/** Creates request identity and registers the run before worker handoff. */
+function registerRunStart(
+  pi: ExtensionAPI,
+  ctx: ExtensionContext,
+  agentName: string,
+): RunStart {
+  const parentModel = ctx.model
+    ? { provider: ctx.model.provider, id: ctx.model.id }
+    : undefined;
+  const parentThinking = pi.getThinkingLevel() as ThinkingLevel;
+  const requestId = crypto.randomUUID();
+  const instanceName = generateSubagentInstanceName();
+  const controller = new AbortController();
+  const job: RunJob = registerRunJob({
+    requestId,
+    agentName,
+    instanceName,
+    controller,
+    startedAt: Date.now(),
+  });
+  return { requestId, instanceName, parentModel, parentThinking, job };
+}
+
+async function prepareSubagentJob(
+  pi: ExtensionAPI,
+  ctx: ExtensionContext,
+  params: Static<typeof SubagentParams>,
+  hostSignal: AbortSignal | undefined,
+  hostOnUpdate?: AgentToolUpdateCallback<SubagentDetails>,
+  options?: SubagentLaunchOptions,
+): Promise<PrepareSubagentJobResult> {
+  const resolved = await resolveSubagentTarget(
+    ctx,
+    params,
+    hostSignal,
+    options,
+  );
+  if (resolved.kind !== "ready") return resolved;
+  const { agents, requested, debug, task, makeDetails } = resolved;
+  if (requested.source === "project") {
+    await announceProjectAgentCollision(
       pi,
       ctx,
+      requested,
+      options?.discoveryCache,
+    );
+  }
+  const { requestId, instanceName, parentModel, parentThinking, job } =
+    registerRunStart(pi, ctx, params.agent);
+  let openedUsageAccount: JobUsageAccount | undefined;
+  try {
+    const usageAccount = openJobUsageAccount(pi, {
       requestId,
-      job,
-      usageAccount,
-      debug,
-      makeDetails: makeLiveDetails,
-      makeTerminalDetails,
-      mergedSignal,
-      agents,
-      agentName: params.agent,
+      agent: params.agent,
+      instanceName,
+      startedAt: job.startedAt,
+    });
+    openedUsageAccount = usageAccount;
+    const initialOrdinal = usageAccount.snapshot()?.ordinal;
+    const mergedSignal = hostSignal
+      ? AbortSignal.any([hostSignal, job.controller.signal])
+      : job.controller.signal;
+    const { makeLiveDetails, makeTerminalDetails, makeSnapshotDetails } =
+      createJobDetailsBuilders(
+        makeDetails,
+        usageAccount,
+        instanceName,
+        initialOrdinal,
+      );
+    createProgressState(
+      requestId,
+      params.agent,
       task,
-      parentModel,
-      parentThinking,
-      registry: ctx.modelRegistry,
+      instanceName,
+      initialOrdinal,
+    );
+    pi.sendMessage({
+      customType: "subagent-progress",
+      content: "",
+      display: true,
+      details: { agent: params.agent, instanceName, requestId },
+    });
+    const requestProgressRender = createProgressRenderRequester(ctx, requestId);
+    if (mergedSignal.aborted) {
+      cancelStartedJob(ctx, job, job.cancelReason ?? "Aborted", usageAccount);
+      requestProgressRender();
+      return { kind: "cancelled", makeDetails: makeSnapshotDetails };
+    }
+    return {
+      kind: "ready",
+      lc: {
+        pi,
+        ctx,
+        requestId,
+        job,
+        usageAccount,
+        debug,
+        makeDetails: makeLiveDetails,
+        makeTerminalDetails,
+        mergedSignal,
+        agents,
+        agentName: params.agent,
+        task,
+        parentModel,
+        parentThinking,
+        registry: ctx.modelRegistry,
+        hostOnUpdate,
+      },
+      instanceName,
+      makeStartedDetails: makeSnapshotDetails,
+      requestProgressRender,
       hostOnUpdate,
-    },
-    instanceName,
-    makeStartedDetails: makeSnapshotDetails,
-    requestProgressRender,
-    hostOnUpdate,
-  };
+    };
+  } catch (error) {
+    failStartedJob(ctx, job, error, openedUsageAccount, options);
+    throw error;
+  }
 }
 
 export async function startSubagentJob(
@@ -622,6 +808,7 @@ export async function startSubagentJob(
   params: Static<typeof SubagentParams>,
   hostSignal: AbortSignal | undefined,
   hostOnUpdate?: AgentToolUpdateCallback<SubagentDetails>,
+  options?: SubagentLaunchOptions,
 ): Promise<StartJobResult> {
   const prepared = await prepareSubagentJob(
     pi,
@@ -629,6 +816,7 @@ export async function startSubagentJob(
     params,
     hostSignal,
     hostOnUpdate,
+    options,
   );
   if (prepared.kind !== "ready") return prepared;
   const { lc, instanceName, makeStartedDetails, requestProgressRender } =
@@ -640,6 +828,7 @@ export async function startSubagentJob(
   setImmediate(() => {
     if (lc.mergedSignal.aborted) {
       cancelStartedJob(
+        lc.ctx,
         lc.job,
         lc.job.cancelReason ?? "Aborted",
         lc.usageAccount,

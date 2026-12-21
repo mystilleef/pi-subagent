@@ -7,6 +7,10 @@ import * as childProcess from "../src/child/process.js";
 import * as delivery from "../src/notification/delivery.js";
 import { setDefaultDeliveryDeps } from "../src/notification/delivery.js";
 import * as webhookDelivery from "../src/notification/webhook-delivery.js";
+import {
+  appendQueuedTask,
+  listQueuedTasks,
+} from "../src/orchestration/run-queue.js";
 import * as runRegistry from "../src/orchestration/run-registry.js";
 import {
   listRunJobs,
@@ -46,6 +50,7 @@ import {
   emitAgentEnd,
   emitSessionShutdown,
   getSubagentTool,
+  HANG_PI_SCRIPT,
   installFakePi,
   makeBareCtx,
   makeSubagentDetails,
@@ -182,11 +187,7 @@ test("subagent tool returns job-started immediately without waiting for child", 
   const sentMessages: SendMessageArg[] = [];
   const { tool, cwd } = await setupTest({
     sendMessage: (msg) => sentMessages.push(msg),
-    piScript: `#!/bin/sh
-trap 'exit 0' TERM
-sleep 10 &
-wait $!
-`,
+    piScript: HANG_PI_SCRIPT,
   });
   const result = await runTool(
     tool,
@@ -208,11 +209,7 @@ test("subagent tool registers independent job per invocation", async () => {
   const sentMessages: SendMessageArg[] = [];
   const { tool, cwd } = await setupTest({
     sendMessage: (msg) => sentMessages.push(msg),
-    piScript: `#!/bin/sh
-trap 'exit 0' TERM
-sleep 10 &
-wait $!
-`,
+    piScript: HANG_PI_SCRIPT,
   });
   const ctx = makeBareCtx(cwd);
   const [r1, r2] = await Promise.all([
@@ -265,14 +262,7 @@ test("prepareSubagentJob returns aborted when host signal fires during sendMessa
 test("startSubagentJob depth 0 cancels in setImmediate when signal already aborted", async () => {
   const sentMessages: SendMessageArg[] = [];
   const { binDir, cwd } = await setupFakePi();
-  await installFakePi(
-    binDir,
-    `#!/bin/sh
-trap 'exit 0' TERM
-sleep 10 &
-wait $!
-`,
-  );
+  await installFakePi(binDir, HANG_PI_SCRIPT);
   const tool = getSubagentTool({
     sendMessage: (msg) => sentMessages.push(msg),
   });
@@ -511,14 +501,7 @@ test("per-job notification with cancelled state does not crash", async () => {
       const sentMessages: SendMessageArg[] = [];
       const controller = new AbortController();
       const { binDir, cwd } = await setupFakePi();
-      await installFakePi(
-        binDir,
-        `#!/bin/sh
-trap 'exit 0' TERM
-sleep 10 &
-wait $!
-`,
-      );
+      await installFakePi(binDir, HANG_PI_SCRIPT);
       const tool = getSubagentTool({
         sendMessage: (msg) => sentMessages.push(msg),
       });
@@ -615,11 +598,7 @@ test("batch notification skips bell when not last job", async () => {
       const sentMessages: SendMessageArg[] = [];
       const { tool, cwd } = await setupTest({
         sendMessage: (msg) => sentMessages.push(msg),
-        piScript: `#!/bin/sh
-trap 'exit 0' TERM
-sleep 10 &
-wait $!
-`,
+        piScript: HANG_PI_SCRIPT,
       });
       const ctx = makeBareCtx(cwd);
       const promises = [
@@ -903,7 +882,9 @@ async function createReleaseGates(cwd: string): Promise<void> {
  * Starts both gated root jobs, each registered before its launch's progress
  * message, so the awaited launches leave the registry holding both.
  */
-async function startGatedRootJobs(): Promise<{
+async function startGatedRootJobs(
+  ctxOverrides?: Partial<ExtensionContext>,
+): Promise<{
   tool: ReturnType<typeof getSubagentTool>;
   cwd: string;
   sentMessages: SendMessageArg[];
@@ -915,7 +896,11 @@ async function startGatedRootJobs(): Promise<{
   });
   await createReleaseGates(cwd);
   for (const task of GATED_TASKS) {
-    await runTool(tool, { agent: "hang", task }, makeLaunchCtx(cwd));
+    await runTool(
+      tool,
+      { agent: "hang", task },
+      makeLaunchCtx(cwd, ctxOverrides),
+    );
   }
   expect(listRunJobs()).toHaveLength(GATED_TASKS.length);
   return { tool, cwd, sentMessages };
@@ -1532,14 +1517,7 @@ test("startSubagentJob depth-0 cancels via cancelStartedJob when signal aborts a
   const sentMessages: SendMessageArg[] = [];
   const controller = new AbortController();
   const { binDir, cwd } = await setupFakePi();
-  await installFakePi(
-    binDir,
-    `#!/bin/sh
-trap 'exit 0' TERM
-sleep 10 &
-wait $!
-`,
-  );
+  await installFakePi(binDir, HANG_PI_SCRIPT);
   const tool = getSubagentTool({
     sendMessage: (msg) => sentMessages.push(msg),
   });
@@ -1750,11 +1728,7 @@ describe("registered-job lifecycle accounting", () => {
     const sentMessages: SendMessageArg[] = [];
     const { tool, cwd } = await setupTest({
       sendMessage: (msg) => sentMessages.push(msg),
-      piScript: `#!/bin/sh
-trap 'exit 0' TERM
-sleep 10 &
-wait $!
-`,
+      piScript: HANG_PI_SCRIPT,
     });
     process.env.PI_SUBAGENT_DEPTH = "0";
 
@@ -1879,6 +1853,59 @@ Prompt.`,
     expect(querySessionUsage().runs).toHaveLength(0);
     expect(queryRootRunUsage("hang")).toBeUndefined();
     expect(sentMessages).toHaveLength(0);
+  });
+
+  test("finalizes progress and usage and preserves the error when initial progress delivery throws", async () => {
+    const sentMessages: SendMessageArg[] = [];
+    const appended: Array<{ customType: string; data: unknown }> = [];
+    let failedRequestId: string | undefined;
+    const failure = new Error("progress delivery failed");
+    const { tool, cwd } = await setupTest({
+      sendMessage: (msg) => {
+        const details = msg.details as { requestId?: unknown } | undefined;
+        if (
+          msg.customType === "subagent-progress" &&
+          typeof details?.requestId === "string"
+        ) {
+          failedRequestId = details.requestId;
+          throw failure;
+        }
+        sentMessages.push(msg);
+      },
+      appendEntry: (customType, data) => {
+        appended.push({ customType, data });
+      },
+    });
+    process.env.PI_SUBAGENT_DEPTH = "0";
+
+    await expect(
+      runTool(
+        tool,
+        { agent: "hang", task: "launch failure" },
+        makeLaunchCtx(cwd),
+      ),
+    ).rejects.toBe(failure);
+
+    if (failedRequestId === undefined) {
+      throw new Error("failed request id missing");
+    }
+    expect(listRunJobs()).toEqual([]);
+    expect(getProgressState(failedRequestId)?.status).toBe("error");
+    expect(getProgressState(failedRequestId)?.errorText).toBe(
+      "progress delivery failed",
+    );
+    const instance = queryInstanceUsage(failedRequestId)?.instance;
+    expect(instance?.status).toBe("error");
+    expect(instance?.durationMs).toEqual(expect.any(Number));
+    expect(appended).toHaveLength(1);
+    expect(appended[0]?.customType).toBe("subagent-usage");
+    const entry = appended[0]?.data as {
+      v?: unknown;
+      run?: { status?: unknown };
+    };
+    expect(entry.v).toBe(1);
+    expect(entry.run?.status).toBe("error");
+    expect(sentMessages).toEqual([]);
   });
 
   test("transitions early pre-execution cancellation in prepareSubagentJob with duration and snapshot", async () => {
@@ -2184,11 +2211,7 @@ exit 0
       appendEntry: (customType, data) => {
         appended.push({ customType, data });
       },
-      piScript: `#!/bin/sh
-trap 'exit 0' TERM
-sleep 10 &
-wait $!
-`,
+      piScript: HANG_PI_SCRIPT,
     });
 
     // Positive depth never persists.
@@ -2362,5 +2385,232 @@ exit 0
     expect((result.content[0] as TextContent).text).toBe("done");
     expect((result.details as SubagentDetails).usageTree).toBeUndefined();
     expect(sentMessages.at(-1)?.customType).toBe("subagent-result");
+  });
+});
+
+describe("run queue settlement", () => {
+  test("duplicate root removal skips queue settlement and drop warnings", async () => {
+    await withEnv({ PI_SUBAGENT_DEPTH: "0" }, async () => {
+      const notices: Array<{ message: string; level: string | undefined }> = [];
+      const sentMessages: SendMessageArg[] = [];
+      const { tool, cwd } = await setupTest({
+        sendMessage: (msg) => sentMessages.push(msg),
+        piScript: GATED_PI_SCRIPT,
+      });
+      await createReleaseGates(cwd);
+      const launches: string[] = [];
+      appendQueuedTask({
+        agentName: "after-removal",
+        task: "queued",
+        launch: async () => {
+          launches.push("after-removal");
+          return { kind: "started" };
+        },
+      });
+      const ctx = makeLaunchCtx(cwd, {
+        ui: {
+          notify: (message: string, level?: string) =>
+            notices.push({ message, level }),
+        },
+      } as unknown as Partial<ExtensionContext>);
+
+      await runTool(tool, { agent: "hang", task: GATED_TASKS[1] }, ctx);
+      const requestId = requestIdOf(sentMessages);
+      expect(listRunJobs()).toHaveLength(1);
+      expect(runRegistry.removeRunJob(requestId)).toBe(true);
+
+      await releaseGatedTask(cwd, GATED_TASKS[1]);
+      await waitForSentMessageCount(sentMessages, 2);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+
+      expect(getProgressState(requestId)?.status).toBe("error");
+      expect(
+        notices.filter((notice) => notice.message.startsWith("Dropped")),
+      ).toEqual([]);
+      expect(launches).toEqual([]);
+      expect(listQueuedTasks().map((task) => task.agentName)).toEqual([
+        "after-removal",
+      ]);
+      expect(listRunJobs()).toHaveLength(0);
+    });
+  });
+
+  test("a draining success with a queued task still fires the batch bell and webhook while launching the head", async () => {
+    await withEnv(
+      {
+        PI_SUBAGENT_DEPTH: "0",
+        PI_SUBAGENT_WEBHOOK_URL: WEBHOOK_RECEIVER,
+        PI_SUBAGENT_NOTIFY_PER_JOB: undefined,
+        PI_SUBAGENT_DESKTOP_NOTIFICATIONS: "0",
+      },
+      async () => {
+        const { fetch, calls } = recordWebhookCalls();
+        setDefaultDeliveryDeps({ fetch, spawnProcess: () => ({}) });
+        const sentMessages: SendMessageArg[] = [];
+        const { tool, cwd } = await setupTest({
+          sendMessage: (msg) => sentMessages.push(msg),
+        });
+        const launched = Promise.withResolvers<void>();
+        const launches: string[] = [];
+        appendQueuedTask({
+          agentName: "queued",
+          task: "later",
+          launch: async () => {
+            launches.push("queued");
+            launched.resolve();
+            return { kind: "started" };
+          },
+        });
+
+        const bells = await captureStdout(true, async (writes) => {
+          await runTool(
+            tool,
+            { agent: "hang", task: "drain-with-queued-task" },
+            makeLaunchCtx(cwd),
+          );
+          await waitForSentMessageCount(sentMessages, 2);
+          await launched.promise;
+          return writes.filter((write) => write === "\x07").length;
+        });
+
+        expect(bells).toBe(1);
+        expect(calls).toHaveLength(1);
+        expect(webhookPayloadOf(calls[0])).toMatchObject({ status: "success" });
+        expect(calls[0]?.registryIds).toEqual([]);
+        expect(launches).toEqual(["queued"]);
+        expect(listQueuedTasks()).toEqual([]);
+        expect(listRunJobs()).toHaveLength(0);
+      },
+    );
+  });
+
+  test("pre-launch cancellation drops queued tasks with a cancelled warning", async () => {
+    await withEnv({ PI_SUBAGENT_DEPTH: "0" }, async () => {
+      const sentMessages: SendMessageArg[] = [];
+      const controller = new AbortController();
+      const { tool, cwd } = await setupTest({
+        sendMessage: (msg) => {
+          sentMessages.push(msg);
+          controller.abort();
+        },
+      });
+      const notices: Array<{ message: string; level: string | undefined }> = [];
+      const launches: string[] = [];
+      appendQueuedTask({
+        agentName: "later",
+        task: "queued",
+        launch: async () => {
+          launches.push("later");
+          return { kind: "started" };
+        },
+      });
+      const ctx = makeLaunchCtx(cwd, {
+        ui: {
+          notify: (message: string, level?: string) =>
+            notices.push({ message, level }),
+        },
+      } as unknown as Partial<ExtensionContext>);
+
+      const result = await runTool(
+        tool,
+        { agent: "hang", task: "cancel-before-launch" },
+        ctx,
+        controller.signal,
+      );
+
+      expect((result.content[0] as TextContent).text).toBe("Canceled");
+      expect(getProgressState(requestIdOf(sentMessages))?.status).toBe(
+        "cancelled",
+      );
+      expect(listQueuedTasks()).toEqual([]);
+      expect(launches).toEqual([]);
+      expect(notices).toEqual([
+        {
+          message: "Dropped 1 queued task after hang cancelled: later.",
+          level: "warning",
+        },
+      ]);
+    });
+  });
+
+  test("a failed root removal drops queued tasks with an errored warning while its sibling root runs", async () => {
+    await withEnv({ PI_SUBAGENT_DEPTH: "0" }, async () => {
+      const notices: Array<{ message: string; level: string | undefined }> = [];
+      const { cwd, sentMessages } = await startGatedRootJobs({
+        ui: {
+          notify: (message: string, level?: string) =>
+            notices.push({ message, level }),
+        },
+      } as unknown as Partial<ExtensionContext>);
+      const launches: string[] = [];
+      for (const agentName of ["queued-first", "queued-second"]) {
+        appendQueuedTask({
+          agentName,
+          task: "queued",
+          launch: async () => {
+            launches.push(agentName);
+            return { kind: "started" };
+          },
+        });
+      }
+      const dropWarnings = () =>
+        notices.filter((notice) => notice.message.startsWith("Dropped"));
+      const expectedWarning = {
+        message:
+          "Dropped 2 queued tasks after hang errored: queued-first, queued-second.",
+        level: "warning",
+      };
+
+      await releaseGatedTask(cwd, GATED_TASKS[1]);
+      await waitForSentMessageCount(sentMessages, 3);
+
+      // The failing root's own removal drops the queue before its gated
+      // sibling leaves the registry, so nothing may launch on its drain.
+      expect(listRunJobs()).toHaveLength(1);
+      expect(listQueuedTasks()).toEqual([]);
+      expect(launches).toEqual([]);
+      expect(dropWarnings()).toEqual([expectedWarning]);
+
+      await releaseGatedTask(cwd, GATED_TASKS[0]);
+      await waitForSentMessageCount(sentMessages, 4);
+
+      expect(listRunJobs()).toHaveLength(0);
+      expect(listQueuedTasks()).toEqual([]);
+      expect(launches).toEqual([]);
+      expect(dropWarnings()).toEqual([expectedWarning]);
+    });
+  });
+
+  test("nested completion leaves the session queue untouched", async () => {
+    await withEnv({ PI_SUBAGENT_DEPTH: "1" }, async () => {
+      const sentMessages: SendMessageArg[] = [];
+      const { tool, cwd } = await setupTest({
+        sendMessage: (msg) => sentMessages.push(msg),
+      });
+      const launches: string[] = [];
+      appendQueuedTask({
+        agentName: "later",
+        task: "queued",
+        launch: async () => {
+          launches.push("later");
+          return { kind: "started" };
+        },
+      });
+
+      const result = await runTool(
+        tool,
+        { agent: "hang", task: "nested" },
+        makeLaunchCtx(cwd),
+      );
+      await new Promise<void>((resolve) => setImmediate(resolve));
+
+      expect((result.content[0] as TextContent).text).toBe("done");
+      expect(listQueuedTasks().map((task) => task.agentName)).toEqual([
+        "later",
+      ]);
+      expect(launches).toEqual([]);
+      expect(listRunJobs()).toHaveLength(0);
+      expect(sentMessages.at(-1)?.customType).toBe("subagent-result");
+    });
   });
 });

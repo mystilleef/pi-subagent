@@ -4,6 +4,7 @@
  */
 
 export { writePromptToTempFile } from "../child/prompt-setup.js";
+export { errorMessageOf } from "./errors.js";
 export {
   getPiInvocation,
   getSubagentDepth,

@@ -9,6 +9,11 @@ import {
   resetAgentDiscoveryCache,
 } from "../src/agent/agent-cache.js";
 import { resetAgentCache } from "../src/index.js";
+import {
+  appendQueuedTask,
+  listQueuedTasks,
+  settleRunQueue,
+} from "../src/orchestration/run-queue.js";
 import { listRunJobs } from "../src/orchestration/run-registry.js";
 import * as usageLedger from "../src/orchestration/usage-ledger.js";
 import {
@@ -22,6 +27,7 @@ import { makeInspectorContext } from "./fixtures.js";
 import {
   emitSessionShutdown,
   emitSessionStart,
+  HANG_PI_SCRIPT,
   makeBareCtx,
   type RegisteredEventHandler,
   runTool,
@@ -228,6 +234,14 @@ describe("index.ts", () => {
   describe("command descriptions", () => {
     test.each([
       ["run", "Run a subagent directly: /run <agent> [task]"],
+      [
+        "run-after",
+        "Queue a subagent to run after active jobs: /run-after [--debug] <agent> [task]",
+      ],
+      [
+        "run-queue",
+        "List or clear queued /run-after tasks: /run-queue [clear]",
+      ],
       [
         "cancel-subagent",
         "Cancel active /run subagents: /cancel-subagent [requestId|all]",
@@ -1273,11 +1287,7 @@ describe("index.ts", () => {
         appendEntry: (customType, data) => {
           appended.push({ customType, data });
         },
-        piScript: `#!/bin/sh
-trap 'exit 0' TERM
-sleep 10 &
-wait $!
-`,
+        piScript: HANG_PI_SCRIPT,
       });
       process.env.PI_SUBAGENT_DEPTH = "0";
 
@@ -1341,6 +1351,34 @@ wait $!
       await waitForRunJobsCleared();
       expect(sentMessages.at(-1)?.customType).toBe("subagent-result");
       expect(querySessionUsage().runs).toHaveLength(1);
+    });
+  });
+
+  describe("session_shutdown queue clearing", () => {
+    test("clears queued tasks before a pending launch without notifying", async () => {
+      const { tool } = await setupTest();
+      const launches: string[] = [];
+      appendQueuedTask({
+        agentName: "later",
+        task: "queued work",
+        launch: async () => {
+          launches.push("later");
+          return { kind: "started" };
+        },
+      });
+      settleRunQueue({
+        status: "success",
+        drained: true,
+        agentName: "root",
+        notify: () => {
+          throw new Error("unexpected queue notification");
+        },
+      });
+
+      await emitSessionShutdown(tool);
+      expect(listQueuedTasks()).toEqual([]);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(launches).toEqual([]);
     });
   });
 });

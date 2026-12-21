@@ -12,7 +12,12 @@ import { cancelSubagentCommandHandler } from "./orchestration/cancel-command.js"
 import { markHostSessionShutdown } from "./orchestration/job-usage-account.js";
 import { jobsCommandHandler } from "./orchestration/jobs-command.js";
 import { renderSubagentResultMessage } from "./orchestration/run.js";
-import { runCommandHandler } from "./orchestration/run-command.js";
+import {
+  runAfterCommandHandler,
+  runCommandHandler,
+  runQueueCommandHandler,
+} from "./orchestration/run-command.js";
+import { clearQueuedTasks } from "./orchestration/run-queue.js";
 import { statsCommandHandler } from "./orchestration/stats-command.js";
 import {
   formatSubagentToolResult,
@@ -79,6 +84,7 @@ export default function registerSubagentExtension(pi: ExtensionAPI) {
   });
   pi.on("session_shutdown", () => {
     markHostSessionShutdown(pi);
+    clearQueuedTasks();
   });
   pi.registerMessageRenderer("subagent-progress", renderSubagentProgress);
   pi.registerMessageRenderer("subagent-result", renderSubagentResultMessage);
@@ -95,6 +101,22 @@ export default function registerSubagentExtension(pi: ExtensionAPI) {
       setActiveWorkspaceRoot(ctx.cwd);
       return runCommandHandler(pi, ctx as ExtensionContext, args);
     },
+  });
+  pi.registerCommand("run-after", {
+    description:
+      "Queue a subagent to run after active jobs: /run-after [--debug] <agent> [task]",
+    getArgumentCompletions: getRunArgumentCompletions,
+    handler: async (args, ctx) => {
+      setActiveWorkspaceRoot(ctx.cwd);
+      return runAfterCommandHandler(pi, ctx as ExtensionContext, args);
+    },
+  });
+  pi.registerCommand("run-queue", {
+    description: "List or clear queued /run-after tasks: /run-queue [clear]",
+    getArgumentCompletions: (prefix) =>
+      "clear".startsWith(prefix) ? [{ value: "clear", label: "clear" }] : [],
+    handler: async (args, ctx) =>
+      runQueueCommandHandler(ctx as ExtensionContext, args),
   });
   pi.registerCommand("cancel-subagent", {
     description:

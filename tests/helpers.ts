@@ -28,6 +28,7 @@ import {
   resetDefaultDeliveryDeps,
   resetNotifySendCache,
 } from "../src/notification/delivery.js";
+import { resetRunQueue } from "../src/orchestration/run-queue.js";
 import {
   listRunJobs,
   resetRunRegistry,
@@ -462,23 +463,24 @@ export async function setupTest(overrides?: {
   sendMessage?: (msg: SendMessageArg) => void;
   appendEntry?: (customType: string, data?: unknown) => void;
   piScript?: string;
+  thinkingLevel?: string | (() => string) | undefined;
 }) {
   const { binDir, cwd, agentDir } = await setupFakePi();
   if (overrides?.piScript) {
     await installFakePi(binDir, overrides.piScript);
   }
-  const tool = getSubagentTool(
-    overrides?.sendMessage !== undefined || overrides?.appendEntry !== undefined
-      ? {
-          ...(overrides?.sendMessage !== undefined
-            ? { sendMessage: overrides.sendMessage }
-            : {}),
-          ...(overrides?.appendEntry !== undefined
-            ? { appendEntry: overrides.appendEntry }
-            : {}),
-        }
-      : undefined,
-  );
+  const toolOverrides: Parameters<typeof getSubagentTool>[0] = {
+    ...(overrides?.sendMessage !== undefined
+      ? { sendMessage: overrides.sendMessage }
+      : {}),
+    ...(overrides?.appendEntry !== undefined
+      ? { appendEntry: overrides.appendEntry }
+      : {}),
+    ...(overrides?.thinkingLevel !== undefined
+      ? { thinkingLevel: overrides.thinkingLevel }
+      : {}),
+  };
+  const tool = getSubagentTool(toolOverrides);
   return { binDir, cwd, agentDir, tool };
 }
 
@@ -641,7 +643,7 @@ export async function emitSessionShutdown(tool: {
 export function getSubagentTool(overrides?: {
   sendMessage?: (msg: SendMessageArg) => void;
   appendEntry?: (customType: string, data?: unknown) => void;
-  thinkingLevel?: string;
+  thinkingLevel?: string | (() => string) | undefined;
 }): CapturedSubagentTool & {
   registeredCommands: Map<string, RegisteredCommandOptions>;
   registeredEventHandlers: Map<string, RegisteredEventHandler[]>;
@@ -675,7 +677,8 @@ export function getSubagentTool(overrides?: {
       registeredShortcuts.set(shortcut, shortcutOptions);
     },
     getThinkingLevel() {
-      return overrides?.thinkingLevel ?? "off";
+      const level = overrides?.thinkingLevel;
+      return typeof level === "function" ? level() : (level ?? "off");
     },
     registerMessageRenderer(name: string, renderer: RegisteredMessageRenderer) {
       registeredMessageRenderers.set(name, renderer);
@@ -714,6 +717,7 @@ function resetHarnessState(): void {
   resetNotifySendCache();
   resetDefaultDeliveryDeps();
   resetRunRegistry();
+  resetRunQueue();
   resetUsageLedger();
   resetProgressStore();
 }

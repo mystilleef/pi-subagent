@@ -1,4 +1,5 @@
 import { expect, jest, test } from "bun:test";
+import { rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
   DefaultResourceLoader,
@@ -6,12 +7,14 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { getCachedAgentDiscovery } from "../src/agent/agent-cache.js";
 import { resetAgentCache } from "../src/index.js";
+import { appendQueuedTask } from "../src/orchestration/run-queue.js";
 import {
   cancelRunJob,
   getRunJob,
   listRunJobs,
   resetRunRegistry,
 } from "../src/orchestration/run-registry.js";
+import { queryInstanceUsage } from "../src/orchestration/usage-ledger.js";
 import {
   clearProgressState,
   createProgressState,
@@ -20,41 +23,42 @@ import {
 } from "../src/progress/progress.js";
 import {
   CAPTURE_ARGS_PI_SCRIPT,
+  CAPTURE_PI_ARGS_SH,
+  captureStdout,
   createDefaultFakeTheme,
   emitAgentEnd,
+  emitDoneWithComplete,
   emitMessageEnd,
+  emitSessionShutdown,
   emitSessionStart,
+  flagValues,
+  HANG_PI_SCRIPT,
   makeAssistantMessage,
+  makeBareCtx,
   makeMessageRenderOptions,
   type RegisteredMessageRenderer,
   readCapturedArgs,
   requestIdOf,
+  runTool,
   type SendMessageArg,
   setupHooks,
   setupTest,
+  shellQuote,
+  waitFor,
   waitForPath,
   waitForRunJobCount,
   waitForRunJobsCleared,
   waitForSentMessage,
   waitForSentMessageCount,
+  withEnv,
 } from "./helpers.js";
 
 setupHooks();
 
 test("/run handler resolves before child completion and cancel command reaches active job", async () => {
   resetRunRegistry();
-  const notices: string[] = [];
-  const sentMessages: SendMessageArg[] = [];
-  const { tool, cwd } = await setupTest({
-    sendMessage: (msg) => sentMessages.push(msg),
-    piScript: `#!/bin/sh
-trap 'exit 0' TERM
-sleep 10 &
-wait $!
-`,
-  });
-  const runCommand = tool.registeredCommands.get("run");
-  const cancelCommand = tool.registeredCommands.get("cancel-subagent");
+  const { cancelCommand, cwd, notices, runCommand, sentMessages } =
+    await setupHangSession();
   await runCommand?.handler("hang task", {
     cwd,
     ui: { notify: (message: string) => notices.push(message) },
@@ -103,16 +107,7 @@ Fresh prompt`,
 
 test("/run registry registers active job and removes it after internal cancellation", async () => {
   resetRunRegistry();
-  const sentMessages: SendMessageArg[] = [];
-  const { tool, cwd } = await setupTest({
-    sendMessage: (msg) => sentMessages.push(msg),
-    piScript: `#!/bin/sh
-trap 'exit 0' TERM
-sleep 10 &
-wait $!
-`,
-  });
-  const runCommand = tool.registeredCommands.get("run");
+  const { cwd, runCommand, sentMessages } = await setupHangSession();
   const promise = runCommand?.handler("hang task", {
     cwd,
     ui: { notify: () => {} },
@@ -135,17 +130,7 @@ wait $!
 test("/run registry removes job after host signal cancellation", async () => {
   resetRunRegistry();
   const controller = new AbortController();
-  const notices: string[] = [];
-  const sentMessages: SendMessageArg[] = [];
-  const { tool, cwd } = await setupTest({
-    sendMessage: (msg) => sentMessages.push(msg),
-    piScript: `#!/bin/sh
-trap 'exit 0' TERM
-sleep 10 &
-wait $!
-`,
-  });
-  const runCommand = tool.registeredCommands.get("run");
+  const { cwd, notices, runCommand } = await setupHangSession();
   const promise = runCommand?.handler("hang task", {
     cwd,
     signal: controller.signal,
@@ -161,18 +146,7 @@ wait $!
 
 test("/cancel-subagent no-args opens interactive selector and cancels selected agent", async () => {
   resetRunRegistry();
-  const notices: string[] = [];
-  const sentMessages: SendMessageArg[] = [];
-  const { tool, cwd } = await setupTest({
-    sendMessage: (msg) => sentMessages.push(msg),
-    piScript: `#!/bin/sh
-trap 'exit 0' TERM
-sleep 10 &
-wait $!
-`,
-  });
-  const runCommand = tool.registeredCommands.get("run");
-  const cancelCommand = tool.registeredCommands.get("cancel-subagent");
+  const { cancelCommand, cwd, notices, runCommand } = await setupHangSession();
   const promise = runCommand?.handler("hang task", {
     cwd,
     ui: { notify: () => {} },
@@ -201,18 +175,7 @@ wait $!
 
 test("/cancel-subagent dismiss selector performs no cancellation", async () => {
   resetRunRegistry();
-  const notices: string[] = [];
-  const sentMessages: SendMessageArg[] = [];
-  const { tool, cwd } = await setupTest({
-    sendMessage: (msg) => sentMessages.push(msg),
-    piScript: `#!/bin/sh
-trap 'exit 0' TERM
-sleep 10 &
-wait $!
-`,
-  });
-  const runCommand = tool.registeredCommands.get("run");
-  const cancelCommand = tool.registeredCommands.get("cancel-subagent");
+  const { cancelCommand, cwd, notices, runCommand } = await setupHangSession();
   const promise = runCommand?.handler("hang task", {
     cwd,
     ui: { notify: () => {} },
@@ -236,16 +199,7 @@ wait $!
 
 test("/cancel-subagent selector all cancels every active job", async () => {
   resetRunRegistry();
-  const notices: string[] = [];
-  const { tool, cwd } = await setupTest({
-    piScript: `#!/bin/sh
-trap 'exit 0' TERM
-sleep 10 &
-wait $!
-`,
-  });
-  const runCommand = tool.registeredCommands.get("run");
-  const cancelCommand = tool.registeredCommands.get("cancel-subagent");
+  const { cancelCommand, cwd, notices, runCommand } = await setupHangSession();
   const first = runCommand?.handler("hang one", {
     cwd,
     ui: { notify: () => {} },
@@ -299,16 +253,7 @@ test.each([
 
 test("/cancel-subagent cancels matching request id with reason", async () => {
   resetRunRegistry();
-  const notices: string[] = [];
-  const { tool, cwd } = await setupTest({
-    piScript: `#!/bin/sh
-trap 'exit 0' TERM
-sleep 10 &
-wait $!
-`,
-  });
-  const runCommand = tool.registeredCommands.get("run");
-  const cancelCommand = tool.registeredCommands.get("cancel-subagent");
+  const { cancelCommand, cwd, notices, runCommand } = await setupHangSession();
   const promise = runCommand?.handler("hang task", {
     cwd,
     ui: { notify: () => {} },
@@ -334,16 +279,7 @@ wait $!
 
 test("/cancel-subagent all cancels every active job", async () => {
   resetRunRegistry();
-  const notices: string[] = [];
-  const { tool, cwd } = await setupTest({
-    piScript: `#!/bin/sh
-trap 'exit 0' TERM
-sleep 10 &
-wait $!
-`,
-  });
-  const runCommand = tool.registeredCommands.get("run");
-  const cancelCommand = tool.registeredCommands.get("cancel-subagent");
+  const { cancelCommand, cwd, notices, runCommand } = await setupHangSession();
   const first = runCommand?.handler("hang one", {
     cwd,
     ui: { notify: () => {} },
@@ -492,7 +428,7 @@ test("run slash command sends one subagent-progress message and one final result
     sendMessage: (msg) => sentMessages.push(msg),
     piScript: `#!/bin/sh
 while [ ! -f release-child ]; do sleep 0.01; done
-${emitMessageEnd(makeAssistantMessage("done"))}
+${emitDoneWithComplete()}
 ${emitAgentEnd([])}
 exit 0
 `,
@@ -595,7 +531,7 @@ test("run slash command does not append progress refresh messages", async () => 
       if (msg.customType === "subagent-result") resultSent.resolve();
     },
     piScript: `#!/bin/sh
-${emitMessageEnd(makeAssistantMessage("done"))}
+${emitDoneWithComplete()}
 ${emitAgentEnd([])}
 exit 0
 `,
@@ -1259,16 +1195,7 @@ test("/run retains progress state after terminal transition", async () => {
 
 test("/run abort marks state cancelled with signal from ctx", async () => {
   const controller = new AbortController();
-  const sentMessages: SendMessageArg[] = [];
-  const { tool, cwd } = await setupTest({
-    sendMessage: (msg) => sentMessages.push(msg),
-    piScript: `#!/bin/sh
-trap 'exit 0' TERM
-sleep 10 &
-wait $!
-`,
-  });
-  const runCommand = tool.registeredCommands.get("run");
+  const { cwd, runCommand, sentMessages } = await setupHangSession();
   const promise = runCommand?.handler("hang task", {
     cwd,
     signal: controller.signal,
@@ -1644,4 +1571,1337 @@ test("resources_discover event sets active workspace root for completion", async
   expect(completions).toEqual([
     { value: "resource-agent", label: "resource-agent" },
   ]);
+});
+
+type CommandNotice = { message: string; level: string | undefined };
+
+type CommandCtxHandle = {
+  ctx: ExtensionCommandContext;
+  notices: CommandNotice[];
+  setModel(next: { provider: string; id: string } | undefined): void;
+};
+
+async function setupHangSession() {
+  const notices: string[] = [];
+  const sentMessages: SendMessageArg[] = [];
+  const { tool, cwd, agentDir } = await setupTest({
+    sendMessage: (msg) => sentMessages.push(msg),
+    piScript: HANG_PI_SCRIPT,
+  });
+  return {
+    agentDir,
+    cwd,
+    notices,
+    sentMessages,
+    tool,
+    runCommand: tool.registeredCommands.get("run"),
+    cancelCommand: tool.registeredCommands.get("cancel-subagent"),
+  };
+}
+
+function makeCommandCtxHandle(options: {
+  cwd: string;
+  notices?: CommandNotice[];
+  hasUI?: boolean;
+  signal?: AbortSignal;
+  confirm?: (title: string, message: string) => Promise<boolean>;
+  model?: { provider: string; id: string };
+}): CommandCtxHandle {
+  const notices = options.notices ?? [];
+  const cwd = options.cwd;
+  let model = options.model;
+  const ctx = {
+    get cwd() {
+      return cwd;
+    },
+    get model() {
+      return model;
+    },
+    hasUI: options.hasUI ?? false,
+    signal: options.signal,
+    ui: {
+      notify: (message: string, level?: string) => {
+        notices.push({ message, level });
+      },
+      confirm: async (title: string, message: string) =>
+        options.confirm ? options.confirm(title, message) : true,
+    },
+  } as unknown as ExtensionCommandContext;
+  return {
+    ctx,
+    notices,
+    setModel(next) {
+      model = next;
+    },
+  };
+}
+
+function requireCommand(
+  tool: Awaited<ReturnType<typeof setupTest>>["tool"],
+  name: string,
+) {
+  const command = tool.registeredCommands.get(name);
+  if (!command) throw new Error(`${name} command was not registered`);
+  return command;
+}
+
+function progressRequestId(message: SendMessageArg | undefined): string {
+  const details = message?.details as { requestId?: unknown } | undefined;
+  if (typeof details?.requestId !== "string") {
+    throw new Error("progress requestId missing");
+  }
+  return details.requestId;
+}
+
+async function queueNotice(
+  tool: Awaited<ReturnType<typeof setupTest>>["tool"],
+  cwd: string,
+): Promise<CommandNotice> {
+  const observer = makeCommandCtxHandle({ cwd });
+  await requireCommand(tool, "run-queue").handler("", observer.ctx);
+  const notice = observer.notices[0];
+  if (!notice) throw new Error("queue notice missing");
+  return notice;
+}
+
+type PiOutcome = "success" | "failure" | "missing" | "nonzero";
+
+function piOutcomeScript(
+  outcome: PiOutcome,
+  options: { captureArgs?: boolean } = {},
+): string {
+  if (outcome === "nonzero") {
+    return `printf '%s\\n' 'child exploded' >&2
+exit 7
+`;
+  }
+  const capture = options.captureArgs ? `${CAPTURE_PI_ARGS_SH}\n` : "";
+  if (outcome === "missing") {
+    return `${capture}${emitMessageEnd(makeAssistantMessage("Some result text."))}
+${emitAgentEnd([])}
+exit 0
+`;
+  }
+  const status = outcome === "success" ? "success" : "failure";
+  const outcomeText =
+    outcome === "success" ? "Success" : "missing required spec";
+  return `${capture}${emitMessageEnd(
+    makeAssistantMessage("done", {
+      content: [
+        { type: "text", text: "done" },
+        {
+          type: "toolCall",
+          id: "tc-complete",
+          name: "complete",
+          arguments: { outcome: outcomeText, status },
+        },
+      ],
+    }),
+  )}
+${emitAgentEnd([])}
+exit 0
+`;
+}
+
+function gatedScript(
+  gateTokens: Record<string, string>,
+  outcome: PiOutcome,
+  options: { captureArgs?: boolean } = {},
+): string {
+  const body = piOutcomeScript(outcome, options);
+  const entries = Object.entries(gateTokens);
+  if (entries.length === 0) return `#!/bin/sh\n${body}`;
+  const branches = entries
+    .map(([token, gate]) => `  *${token}*) gate=${shellQuote(gate)} ;;`)
+    .join("\n");
+  return `#!/bin/sh
+gate=""
+case "$*" in
+${branches}
+esac
+if [ -n "$gate" ]; then read -r _ < "$gate"; fi
+${body}`;
+}
+
+function gatePath(cwd: string, name: string): string {
+  return path.join(cwd, name);
+}
+
+async function createGate(cwd: string, name: string): Promise<void> {
+  const created = Bun.spawnSync(["mkfifo", gatePath(cwd, name)]);
+  if (created.exitCode !== 0) {
+    throw new Error(`mkfifo ${name} failed: ${created.stderr}`);
+  }
+}
+
+async function releaseGate(cwd: string, name: string): Promise<void> {
+  await writeFile(gatePath(cwd, name), "");
+}
+
+async function writeUserAgent(agentDir: string, name: string): Promise<void> {
+  await Bun.write(
+    path.join(agentDir, "agents", `${name}.md`),
+    `---\nname: ${name}\ndescription: ${name} agent\n---\n${name} prompt.`,
+  );
+}
+
+async function writeProjectAgent(cwd: string, name: string): Promise<string> {
+  const projectAgentsDir = path.join(cwd, ".pi", "agents");
+  await Bun.$`mkdir -p ${projectAgentsDir}`;
+  await Bun.write(
+    path.join(projectAgentsDir, `${name}.md`),
+    `---\nname: ${name}\ndescription: ${name} project agent\n---\n${name} prompt.`,
+  );
+  return projectAgentsDir;
+}
+
+test("/run-after idle launches immediately like /run", async () => {
+  const sentMessages: SendMessageArg[] = [];
+  const { tool, cwd } = await setupTest({
+    sendMessage: (msg) => sentMessages.push(msg),
+  });
+  const handle = makeCommandCtxHandle({ cwd });
+  await requireCommand(tool, "run-after").handler(
+    "hang immediate task",
+    handle.ctx,
+  );
+  await waitForSentMessageCount(sentMessages, 2);
+  expect(sentMessages.map((msg) => msg.customType)).toEqual([
+    "subagent-progress",
+    "subagent-result",
+  ]);
+  expect(sentMessages.at(-1)?.content).toBe("done");
+  expect(handle.notices).toEqual([]);
+  const requestId = progressRequestId(sentMessages[0]);
+  expect(getProgressState(requestId)?.status).toBe("success");
+  await waitForRunJobsCleared();
+  expect((await queueNotice(tool, cwd)).message).toBe(
+    "No queued /run-after tasks.",
+  );
+});
+
+test("/run-after idle launch honors the host signal", async () => {
+  const controller = new AbortController();
+  const { cwd, sentMessages, tool } = await setupHangSession();
+  const handle = makeCommandCtxHandle({ cwd, signal: controller.signal });
+  await requireCommand(tool, "run-after").handler(
+    "hang hosted task",
+    handle.ctx,
+  );
+  await waitForRunJobCount(1);
+  expect(sentMessages).toHaveLength(1);
+  const requestId = progressRequestId(sentMessages[0]);
+  expect(getProgressState(requestId)?.status).toBe("running");
+  controller.abort("stop");
+  await waitForRunJobsCleared();
+  expect(getProgressState(requestId)?.status).toBe("cancelled");
+  expect(handle.notices).toEqual([]);
+  expect((await queueNotice(tool, cwd)).message).toBe(
+    "No queued /run-after tasks.",
+  );
+});
+
+test("/run-after idle project agent prompts once and completes", async () => {
+  const sentMessages: SendMessageArg[] = [];
+  const { tool, cwd } = await setupTest({
+    sendMessage: (msg) => sentMessages.push(msg),
+  });
+  const projectAgentsDir = await writeProjectAgent(cwd, "proj-idle");
+  const confirmMessages: string[] = [];
+  const handle = makeCommandCtxHandle({
+    cwd,
+    hasUI: true,
+    confirm: async (_title, message) => {
+      confirmMessages.push(message);
+      return true;
+    },
+  });
+  await requireCommand(tool, "run-after").handler(
+    "proj-idle idle project task",
+    handle.ctx,
+  );
+  await waitForSentMessageCount(sentMessages, 2);
+  expect(confirmMessages).toHaveLength(1);
+  expect(confirmMessages[0]).toContain(`Source: ${projectAgentsDir}`);
+  expect(sentMessages.map((msg) => msg.customType)).toEqual([
+    "subagent-progress",
+    "subagent-result",
+  ]);
+  expect(sentMessages.at(-1)?.content).toBe("done");
+  const details = sentMessages.at(-1)?.details as {
+    results?: { agentSource?: string }[];
+  };
+  expect(details.results?.[0]?.agentSource).toBe("project");
+  expect(getProgressState(progressRequestId(sentMessages[0]))?.status).toBe(
+    "success",
+  );
+  expect(handle.notices).toEqual([]);
+  await waitForRunJobsCleared();
+  expect((await queueNotice(tool, cwd)).message).toBe(
+    "No queued /run-after tasks.",
+  );
+});
+
+test.each([
+  {
+    name: "missing agent reports /run-after usage",
+    args: "",
+    expected: "Usage: /run-after <agent> [task]",
+  },
+  {
+    name: "whitespace args report /run-after usage",
+    args: "   ",
+    expected: "Usage: /run-after <agent> [task]",
+  },
+  {
+    name: "unknown agent reports an error",
+    args: "missing task",
+    expected: "Unknown agent: missing",
+  },
+])("/run-after validation: $name", async (row) => {
+  const { tool, cwd } = await setupTest();
+  const handle = makeCommandCtxHandle({ cwd });
+  await requireCommand(tool, "run-after").handler(row.args, handle.ctx);
+  expect(handle.notices).toEqual([{ message: row.expected, level: "error" }]);
+  expect((await queueNotice(tool, cwd)).message).toBe(
+    "No queued /run-after tasks.",
+  );
+  expect(listRunJobs()).toEqual([]);
+});
+
+test("/run-after busy queues without starting and /cancel-subagent excludes queued tasks", async () => {
+  const { agentDir, cwd, sentMessages, tool } = await setupHangSession();
+  await writeUserAgent(agentDir, "queued-agent");
+  const handle = makeCommandCtxHandle({ cwd });
+  await requireCommand(tool, "run").handler("hang root task", handle.ctx);
+  await waitForRunJobCount(1);
+  expect(sentMessages).toHaveLength(1);
+  const rootRequestId = progressRequestId(sentMessages[0]);
+
+  const runAfter = requireCommand(tool, "run-after");
+  await runAfter.handler("queued-agent queued task one", handle.ctx);
+  await runAfter.handler("queued-agent queued task two", handle.ctx);
+  await runAfter.handler("missing task", handle.ctx);
+  expect(handle.notices).toEqual([
+    { message: "Queued queued-agent (position 1).", level: "info" },
+    { message: "Queued queued-agent (position 2).", level: "info" },
+    { message: "Unknown agent: missing", level: "error" },
+  ]);
+  expect(listRunJobs().map((job) => job.requestId)).toEqual([rootRequestId]);
+  expect(sentMessages).toHaveLength(1);
+  expect((await queueNotice(tool, cwd)).message).toBe(
+    "1. queued-agent queued task one\n2. queued-agent queued task two",
+  );
+
+  const selections: string[][] = [];
+  await requireCommand(tool, "cancel-subagent").handler("", {
+    cwd,
+    ui: {
+      notify: (message: string, level?: string) =>
+        handle.notices.push({ message, level }),
+      select: async (_title: string, options: string[]) => {
+        selections.push(options);
+        return undefined;
+      },
+    },
+  } as unknown as ExtensionCommandContext);
+  expect(selections).toHaveLength(1);
+  expect(selections[0]).toHaveLength(2);
+  expect(selections[0]?.[0]).toContain("hang ");
+  expect(selections[0]?.[1]).toBe("All running subagents");
+  expect(selections[0]?.join("\n")).not.toContain("queued-agent");
+  expect(handle.notices).toHaveLength(3);
+
+  await requireCommand(tool, "run-queue").handler("clear", handle.ctx);
+  await requireCommand(tool, "cancel-subagent").handler(
+    rootRequestId,
+    handle.ctx,
+  );
+  await waitForRunJobsCleared();
+});
+
+test("/run-after queues --debug and applies the debug gate at launch", async () => {
+  await withEnv({ PI_SUBAGENT_DEBUG_ENABLED: "1" }, async () => {
+    const sentMessages: SendMessageArg[] = [];
+    const { tool, cwd } = await setupTest({
+      sendMessage: (msg) => sentMessages.push(msg),
+      piScript: `#!/bin/sh
+gate=""
+case "$*" in
+  *gate-root*) gate="gate-root" ;;
+esac
+if [ -n "$gate" ]; then read -r _ < "$gate"; fi
+printf '%s\\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","name":"bash","id":"tc-1","arguments":{"command":"DEBUG_COMMAND"}}]}}'
+${emitDoneWithComplete()}
+${emitAgentEnd()}
+exit 0
+`,
+    });
+    await createGate(cwd, "gate-root");
+    const handle = makeCommandCtxHandle({ cwd });
+    await requireCommand(tool, "run").handler("hang gate-root", handle.ctx);
+    await waitForRunJobCount(1);
+    await requireCommand(tool, "run-after").handler(
+      "--debug hang debug-task",
+      handle.ctx,
+    );
+    expect((await queueNotice(tool, cwd)).message).toBe("1. hang debug-task");
+    await releaseGate(cwd, "gate-root");
+    await waitForSentMessageCount(sentMessages, 4);
+    const details = sentMessages.at(-1)?.details as {
+      results?: { messages?: unknown[] }[];
+    };
+    expect(details.results?.[0]?.messages).toHaveLength(2);
+    expect(JSON.stringify(details)).toContain("DEBUG_COMMAND");
+  });
+});
+
+test("/run-after project agent prompts at enqueue and reuses approval at drain launch", async () => {
+  const sentMessages: SendMessageArg[] = [];
+  const { tool, cwd } = await setupTest({
+    sendMessage: (msg) => sentMessages.push(msg),
+    piScript: gatedScript({ "gate-root": "gate-root" }, "success"),
+  });
+  const projectAgentsDir = await writeProjectAgent(cwd, "proj-reuse");
+  await createGate(cwd, "gate-root");
+  const confirmMessages: string[] = [];
+  const handle = makeCommandCtxHandle({
+    cwd,
+    hasUI: true,
+    confirm: async (_title, message) => {
+      confirmMessages.push(message);
+      return true;
+    },
+  });
+  await requireCommand(tool, "run").handler("hang gate-root", handle.ctx);
+  await waitForRunJobCount(1);
+  await requireCommand(tool, "run-after").handler(
+    "proj-reuse queued task",
+    handle.ctx,
+  );
+  expect(confirmMessages).toHaveLength(1);
+  expect(confirmMessages[0]).toContain(`Source: ${projectAgentsDir}`);
+  expect(handle.notices).toEqual([
+    { message: "Queued proj-reuse (position 1).", level: "info" },
+  ]);
+  await releaseGate(cwd, "gate-root");
+  await waitForSentMessageCount(sentMessages, 4);
+  expect(confirmMessages).toHaveLength(1);
+  const details = sentMessages.at(-1)?.details as {
+    results?: { agentSource?: string }[];
+  };
+  expect(details.results?.[0]?.agentSource).toBe("project");
+  expect((await queueNotice(tool, cwd)).message).toBe(
+    "No queued /run-after tasks.",
+  );
+  await waitForRunJobsCleared();
+});
+
+test("/run-after project decline leaves the queue untouched", async () => {
+  const { cwd, sentMessages, tool } = await setupHangSession();
+  await writeProjectAgent(cwd, "proj-decline");
+  const notices: CommandNotice[] = [];
+  const handle = makeCommandCtxHandle({ cwd, notices });
+  await requireCommand(tool, "run").handler("hang root", handle.ctx);
+  await waitForRunJobCount(1);
+  const rootRequestId = progressRequestId(sentMessages[0]);
+  await requireCommand(tool, "run-after").handler(
+    "hang existing task",
+    handle.ctx,
+  );
+  let confirmCalls = 0;
+  const declineHandle = makeCommandCtxHandle({
+    cwd,
+    notices,
+    hasUI: true,
+    confirm: async () => {
+      confirmCalls += 1;
+      return false;
+    },
+  });
+  await requireCommand(tool, "run-after").handler(
+    "proj-decline declined task",
+    declineHandle.ctx,
+  );
+  expect(confirmCalls).toBe(1);
+  expect(notices).toEqual([
+    { message: "Queued hang (position 1).", level: "info" },
+    { message: "Cancelled", level: "info" },
+  ]);
+  expect((await queueNotice(tool, cwd)).message).toBe("1. hang existing task");
+  expect(sentMessages).toHaveLength(1);
+  expect(listRunJobs().map((job) => job.requestId)).toEqual([rootRequestId]);
+  await requireCommand(tool, "run-queue").handler("clear", handle.ctx);
+  await requireCommand(tool, "cancel-subagent").handler(
+    rootRequestId,
+    handle.ctx,
+  );
+  await waitForRunJobsCleared();
+});
+
+test.each([
+  {
+    name: "declines the re-prompt",
+    respond: async () => false,
+    outcomeNotice: { message: "Cancelled", level: "info" },
+  },
+  {
+    name: "throws from the re-prompt",
+    respond: async () => {
+      throw new Error("confirm failed hard");
+    },
+    outcomeNotice: { message: "confirm failed hard", level: "error" },
+  },
+])(
+  "/run-after changed project agents directory $name and drops remaining tasks",
+  async (row) => {
+    const sentMessages: SendMessageArg[] = [];
+    const { tool, cwd } = await setupTest({
+      sendMessage: (msg) => sentMessages.push(msg),
+      piScript: gatedScript({ "gate-root": "gate-root" }, "success"),
+    });
+    const dirA = await writeProjectAgent(path.dirname(cwd), "proj-move");
+    await createGate(cwd, "gate-root");
+    const notices: CommandNotice[] = [];
+    const rootHandle = makeCommandCtxHandle({ cwd, notices });
+    await requireCommand(tool, "run").handler("hang gate-root", rootHandle.ctx);
+    await waitForRunJobCount(1);
+    const confirmMessages: string[] = [];
+    let confirmCalls = 0;
+    const enqueueHandle = makeCommandCtxHandle({
+      cwd,
+      notices,
+      hasUI: true,
+      confirm: async (_title, message) => {
+        confirmMessages.push(message);
+        confirmCalls += 1;
+        return confirmCalls === 1 ? true : row.respond();
+      },
+    });
+    await requireCommand(tool, "run-after").handler(
+      "proj-move moved task",
+      enqueueHandle.ctx,
+    );
+    await requireCommand(tool, "run-after").handler(
+      "hang later task",
+      enqueueHandle.ctx,
+    );
+    const dirB = await writeProjectAgent(cwd, "proj-move");
+    await releaseGate(cwd, "gate-root");
+    await waitFor(
+      () => notices.find((notice) => notice.message.startsWith("Dropped")),
+      "drop warning after re-prompt failure",
+    );
+    expect(confirmMessages).toHaveLength(2);
+    expect(confirmMessages[0]).toContain(`Source: ${dirA}`);
+    expect(confirmMessages[1]).toContain(`Source: ${dirB}`);
+    expect(notices).toEqual([
+      { message: "Queued proj-move (position 1).", level: "info" },
+      { message: "Queued hang (position 2).", level: "info" },
+      row.outcomeNotice,
+      {
+        message:
+          "Dropped 1 queued task after proj-move failed to launch: hang.",
+        level: "warning",
+      },
+    ]);
+    expect(sentMessages).toHaveLength(2);
+    expect(listRunJobs()).toEqual([]);
+    expect((await queueNotice(tool, cwd)).message).toBe(
+      "No queued /run-after tasks.",
+    );
+  },
+);
+
+test("/run-after project agent shadowing a user agent prompts at drain", async () => {
+  const sentMessages: SendMessageArg[] = [];
+  const { tool, cwd } = await setupTest({
+    sendMessage: (msg) => sentMessages.push(msg),
+    piScript: gatedScript({ "gate-root": "gate-root" }, "success"),
+  });
+  await createGate(cwd, "gate-root");
+  const confirmMessages: string[] = [];
+  const handle = makeCommandCtxHandle({
+    cwd,
+    hasUI: true,
+    confirm: async (_title, message) => {
+      confirmMessages.push(message);
+      return true;
+    },
+  });
+  await requireCommand(tool, "run").handler("hang gate-root", handle.ctx);
+  await waitForRunJobCount(1);
+  await requireCommand(tool, "run-after").handler(
+    "hang queued shadow",
+    handle.ctx,
+  );
+  expect(confirmMessages).toHaveLength(0);
+  const projectAgentsDir = await writeProjectAgent(cwd, "hang");
+  await releaseGate(cwd, "gate-root");
+  await waitForSentMessageCount(sentMessages, 5);
+  expect(confirmMessages).toHaveLength(1);
+  expect(confirmMessages[0]).toContain(`Source: ${projectAgentsDir}`);
+  expect(sentMessages[2]?.content).toBe(
+    'Using project agent "hang"; user agent with same name also exists.',
+  );
+  const details = sentMessages.at(-1)?.details as {
+    results?: { agentSource?: string }[];
+  };
+  expect(details.results?.[0]?.agentSource).toBe("project");
+  expect(getProgressState(progressRequestId(sentMessages[3]))?.status).toBe(
+    "success",
+  );
+  await waitForRunJobsCleared();
+});
+
+test("/run-after drain launch resolves fresh collisions without replacing /run cache", async () => {
+  const sentMessages: SendMessageArg[] = [];
+  const { tool, cwd, agentDir } = await setupTest({
+    sendMessage: (msg) => sentMessages.push(msg),
+    piScript: gatedScript({ "gate-root": "gate-root" }, "success"),
+  });
+  const projectAgentsDir = await writeProjectAgent(cwd, "proj-cache");
+  await createGate(cwd, "gate-root");
+  const confirmMessages: string[] = [];
+  const handle = makeCommandCtxHandle({
+    cwd,
+    hasUI: true,
+    confirm: async (_title, message) => {
+      confirmMessages.push(message);
+      return true;
+    },
+  });
+  await requireCommand(tool, "run").handler("hang gate-root", handle.ctx);
+  await waitForRunJobCount(1);
+  await requireCommand(tool, "run-after").handler(
+    "proj-cache queued project",
+    handle.ctx,
+  );
+  await writeUserAgent(agentDir, "proj-cache");
+  await writeUserAgent(agentDir, "post-enqueue");
+  await releaseGate(cwd, "gate-root");
+  await waitForSentMessageCount(sentMessages, 5);
+  expect(confirmMessages).toHaveLength(1);
+  expect(confirmMessages[0]).toContain(`Source: ${projectAgentsDir}`);
+  expect(sentMessages[2]?.customType).toBe("subagent-progress");
+  expect(sentMessages[2]?.content).toBe(
+    'Using project agent "proj-cache"; user agent with same name also exists.',
+  );
+  expect(getProgressState(progressRequestId(sentMessages[3]))?.status).toBe(
+    "success",
+  );
+  await waitForRunJobsCleared();
+  await requireCommand(tool, "run").handler("post-enqueue direct", handle.ctx);
+  expect(handle.notices).toEqual([
+    { message: "Queued proj-cache (position 1).", level: "info" },
+    { message: "Unknown agent: post-enqueue", level: "error" },
+  ]);
+});
+
+test("/run-queue lists, trims clear, and handles an agent named clear", async () => {
+  const { agentDir, cwd, tool } = await setupHangSession();
+  await writeUserAgent(agentDir, "clear");
+  const handle = makeCommandCtxHandle({ cwd });
+  await requireCommand(tool, "run").handler("hang root", handle.ctx);
+  await waitForRunJobCount(1);
+  const rootRequestId = listRunJobs()[0]?.requestId;
+  if (!rootRequestId) throw new Error("root requestId missing");
+  await requireCommand(tool, "run-after").handler(
+    "clear fix build",
+    handle.ctx,
+  );
+  await requireCommand(tool, "run-after").handler("hang", handle.ctx);
+  const runQueue = requireCommand(tool, "run-queue");
+  await runQueue.handler("", handle.ctx);
+  await runQueue.handler("status", handle.ctx);
+  await runQueue.handler(" clear ", handle.ctx);
+  await runQueue.handler("", handle.ctx);
+  await runQueue.handler("clear", handle.ctx);
+  await requireCommand(tool, "run-after").handler(
+    "hang single task",
+    handle.ctx,
+  );
+  await runQueue.handler("clear", handle.ctx);
+  expect(handle.notices).toEqual([
+    { message: "Queued clear (position 1).", level: "info" },
+    { message: "Queued hang (position 2).", level: "info" },
+    { message: "1. clear fix build\n2. hang", level: "info" },
+    { message: "1. clear fix build\n2. hang", level: "info" },
+    { message: "Cleared 2 queued tasks.", level: "info" },
+    { message: "No queued /run-after tasks.", level: "info" },
+    { message: "No queued /run-after tasks.", level: "info" },
+    { message: "Queued hang (position 1).", level: "info" },
+    { message: "Cleared 1 queued task.", level: "info" },
+  ]);
+  await requireCommand(tool, "cancel-subagent").handler(
+    rootRequestId,
+    handle.ctx,
+  );
+  await waitForRunJobsCleared();
+});
+
+test("/run-after gates two queued tasks behind two roots and launches one per drain in FIFO order", async () => {
+  const sentMessages: SendMessageArg[] = [];
+  const { tool, cwd, agentDir } = await setupTest({
+    sendMessage: (msg) => sentMessages.push(msg),
+    piScript: gatedScript(
+      {
+        "root-one": "gate-root-one",
+        "root-two": "gate-root-two",
+        "gate-a": "gate-a",
+        "gate-b": "gate-b",
+      },
+      "success",
+    ),
+  });
+  await writeUserAgent(agentDir, "first-agent");
+  await writeUserAgent(agentDir, "second-agent");
+  for (const gate of ["gate-root-one", "gate-root-two", "gate-a", "gate-b"]) {
+    await createGate(cwd, gate);
+  }
+  const handle = makeCommandCtxHandle({ cwd });
+  await requireCommand(tool, "run").handler("hang root-one", handle.ctx);
+  await waitForRunJobCount(1);
+  await requireCommand(tool, "run-after").handler(
+    "first-agent gate-a",
+    handle.ctx,
+  );
+  await requireCommand(tool, "run-after").handler(
+    "second-agent gate-b",
+    handle.ctx,
+  );
+  await runTool(tool, { agent: "hang", task: "root-two" }, makeBareCtx(cwd));
+  await waitForRunJobCount(2);
+  expect(sentMessages).toHaveLength(2);
+  expect((await queueNotice(tool, cwd)).message).toBe(
+    "1. first-agent gate-a\n2. second-agent gate-b",
+  );
+  await releaseGate(cwd, "gate-root-one");
+  await waitForSentMessageCount(sentMessages, 3);
+  expect(listRunJobs()).toHaveLength(1);
+  expect(sentMessages).toHaveLength(3);
+  expect((await queueNotice(tool, cwd)).message).toBe(
+    "1. first-agent gate-a\n2. second-agent gate-b",
+  );
+  await releaseGate(cwd, "gate-root-two");
+  await waitForSentMessageCount(sentMessages, 5);
+  expect(
+    (sentMessages[4]?.details as { agent?: string } | undefined)?.agent,
+  ).toBe("first-agent");
+  expect(listRunJobs()).toHaveLength(1);
+  expect((await queueNotice(tool, cwd)).message).toBe("1. second-agent gate-b");
+  await releaseGate(cwd, "gate-a");
+  await waitForSentMessageCount(sentMessages, 7);
+  expect(
+    (sentMessages[6]?.details as { agent?: string } | undefined)?.agent,
+  ).toBe("second-agent");
+  expect((await queueNotice(tool, cwd)).message).toBe(
+    "No queued /run-after tasks.",
+  );
+  await releaseGate(cwd, "gate-b");
+  await waitForSentMessageCount(sentMessages, 8);
+  await waitForRunJobsCleared();
+  expect(handle.notices).toEqual([
+    { message: "Queued first-agent (position 1).", level: "info" },
+    { message: "Queued second-agent (position 2).", level: "info" },
+  ]);
+});
+
+test.each([
+  {
+    name: "non-zero exit",
+    outcome: "nonzero" as const,
+    queued: ["first-queued", "second-queued"],
+  },
+  {
+    name: "reported failure",
+    outcome: "failure" as const,
+    queued: ["solo-queued"],
+  },
+  {
+    name: "missing report",
+    outcome: "missing" as const,
+    queued: ["solo-queued"],
+  },
+])("/run-after drops the queue on root $name", async (row) => {
+  const sentMessages: SendMessageArg[] = [];
+  const { tool, cwd, agentDir } = await setupTest({
+    sendMessage: (msg) => sentMessages.push(msg),
+    piScript: gatedScript({ "gate-root": "gate-root" }, row.outcome),
+  });
+  for (const agentName of row.queued) {
+    await writeUserAgent(agentDir, agentName);
+  }
+  await createGate(cwd, "gate-root");
+  const handle = makeCommandCtxHandle({ cwd });
+  await requireCommand(tool, "run").handler("hang gate-root", handle.ctx);
+  await waitForRunJobCount(1);
+  for (const agentName of row.queued) {
+    await requireCommand(tool, "run-after").handler(
+      `${agentName} queued task`,
+      handle.ctx,
+    );
+  }
+  await releaseGate(cwd, "gate-root");
+  const count = row.queued.length;
+  const noun = count === 1 ? "task" : "tasks";
+  const expectedWarning = `Dropped ${count} queued ${noun} after hang errored: ${row.queued.join(", ")}.`;
+  await waitFor(
+    () => handle.notices.find((notice) => notice.message === expectedWarning),
+    "drop warning",
+  );
+  expect(handle.notices.at(-1)).toEqual({
+    message: expectedWarning,
+    level: "warning",
+  });
+  expect(
+    handle.notices.filter((notice) => notice.message.startsWith("Dropped")),
+  ).toHaveLength(1);
+  await waitForSentMessageCount(sentMessages, 2);
+  expect(sentMessages).toHaveLength(2);
+  expect(getProgressState(progressRequestId(sentMessages[0]))?.status).toBe(
+    "error",
+  );
+  expect(listRunJobs()).toEqual([]);
+  expect((await queueNotice(tool, cwd)).message).toBe(
+    "No queued /run-after tasks.",
+  );
+});
+
+test("/run-after drops the queue when the active root is cancelled", async () => {
+  const { cwd, sentMessages, tool } = await setupHangSession();
+  const handle = makeCommandCtxHandle({ cwd });
+  await requireCommand(tool, "run").handler("hang root", handle.ctx);
+  await waitForRunJobCount(1);
+  const rootRequestId = progressRequestId(sentMessages[0]);
+  await requireCommand(tool, "run-after").handler("hang queued", handle.ctx);
+  await requireCommand(tool, "cancel-subagent").handler(
+    rootRequestId,
+    handle.ctx,
+  );
+  await waitForRunJobsCleared();
+  await waitFor(
+    () => handle.notices.find((notice) => notice.message.startsWith("Dropped")),
+    "cancelled drop warning",
+  );
+  expect(handle.notices).toEqual([
+    { message: "Queued hang (position 1).", level: "info" },
+    { message: `Cancelled /run job ${rootRequestId}.`, level: undefined },
+    {
+      message: "Dropped 1 queued task after hang cancelled: hang.",
+      level: "warning",
+    },
+  ]);
+  expect((await queueNotice(tool, cwd)).message).toBe(
+    "No queued /run-after tasks.",
+  );
+});
+
+test("/run-after drops the queue when /cancel-subagent all cancels every root", async () => {
+  const { cwd, sentMessages, tool } = await setupHangSession();
+  const handle = makeCommandCtxHandle({ cwd });
+  await requireCommand(tool, "run").handler("hang root one", handle.ctx);
+  await requireCommand(tool, "run").handler("hang root two", handle.ctx);
+  await waitForRunJobCount(2);
+  await requireCommand(tool, "run-after").handler("hang queued", handle.ctx);
+  await requireCommand(tool, "cancel-subagent").handler("all", handle.ctx);
+  await waitForRunJobsCleared();
+  await waitFor(
+    () => handle.notices.find((notice) => notice.message.startsWith("Dropped")),
+    "cancelled drop warning",
+  );
+  const warnings = handle.notices.filter((notice) =>
+    notice.message.startsWith("Dropped"),
+  );
+  expect(warnings).toEqual([
+    {
+      message: "Dropped 1 queued task after hang cancelled: hang.",
+      level: "warning",
+    },
+  ]);
+  expect(handle.notices.map((notice) => notice.message)).toContain(
+    "Cancelled 2 /run jobs.",
+  );
+  expect(sentMessages).toHaveLength(2);
+});
+
+test("/run-after drops the queue when a /run host signal aborts before worker launch", async () => {
+  const sentMessages: SendMessageArg[] = [];
+  const { tool, cwd } = await setupTest({
+    sendMessage: (msg) => sentMessages.push(msg),
+    piScript: `#!/bin/sh
+case "$*" in
+  *aborted-root*) printf '%s\\n' ran > aborted-ran.txt ;;
+esac
+trap 'exit 0' TERM
+sleep 10 &
+wait $!
+`,
+  });
+  const handle = makeCommandCtxHandle({ cwd });
+  await requireCommand(tool, "run").handler("hang root", handle.ctx);
+  await waitForRunJobCount(1);
+  const rootRequestId = progressRequestId(sentMessages[0]);
+  await requireCommand(tool, "run-after").handler("hang queued", handle.ctx);
+  const controller = new AbortController();
+  const abortedHandle = makeCommandCtxHandle({
+    cwd,
+    notices: handle.notices,
+    signal: controller.signal,
+  });
+  await requireCommand(tool, "run").handler(
+    "hang aborted-root",
+    abortedHandle.ctx,
+  );
+  expect(sentMessages).toHaveLength(2);
+  const abortedRequestId = progressRequestId(sentMessages[1]);
+  controller.abort("host stopped");
+  await waitFor(
+    () => handle.notices.find((notice) => notice.message.startsWith("Dropped")),
+    "host abort drop warning",
+  );
+  expect(handle.notices.at(-1)).toEqual({
+    message: "Dropped 1 queued task after hang cancelled: hang.",
+    level: "warning",
+  });
+  expect(getProgressState(abortedRequestId)?.status).toBe("cancelled");
+  expect(await Bun.file(path.join(cwd, "aborted-ran.txt")).exists()).toBe(
+    false,
+  );
+  expect(listRunJobs().map((job) => job.requestId)).toEqual([rootRequestId]);
+  expect((await queueNotice(tool, cwd)).message).toBe(
+    "No queued /run-after tasks.",
+  );
+  await requireCommand(tool, "cancel-subagent").handler(
+    rootRequestId,
+    handle.ctx,
+  );
+  await waitForRunJobsCleared();
+});
+
+test("/run-after leaves the queue intact when a /run host signal is already aborted", async () => {
+  const { cwd, sentMessages, tool } = await setupHangSession();
+  const handle = makeCommandCtxHandle({ cwd });
+  await requireCommand(tool, "run").handler("hang root", handle.ctx);
+  await waitForRunJobCount(1);
+  const rootRequestId = progressRequestId(sentMessages[0]);
+  await requireCommand(tool, "run-after").handler("hang queued", handle.ctx);
+  const preAborted = new AbortController();
+  preAborted.abort("already cancelled");
+  const abortedHandle = makeCommandCtxHandle({
+    cwd,
+    notices: handle.notices,
+    signal: preAborted.signal,
+  });
+  await requireCommand(tool, "run").handler("hang early", abortedHandle.ctx);
+  expect(handle.notices).toEqual([
+    { message: "Queued hang (position 1).", level: "info" },
+    { message: "Cancelled", level: "info" },
+  ]);
+  expect(sentMessages).toHaveLength(1);
+  expect(listRunJobs().map((job) => job.requestId)).toEqual([rootRequestId]);
+  expect((await queueNotice(tool, cwd)).message).toBe("1. hang queued");
+  await requireCommand(tool, "run-queue").handler("clear", handle.ctx);
+  await requireCommand(tool, "cancel-subagent").handler(
+    rootRequestId,
+    handle.ctx,
+  );
+  await waitForRunJobsCleared();
+});
+
+test("/run-after drain launch reports a removed queued agent and drops remaining tasks", async () => {
+  const sentMessages: SendMessageArg[] = [];
+  const { tool, cwd, agentDir } = await setupTest({
+    sendMessage: (msg) => sentMessages.push(msg),
+    piScript: gatedScript({ "gate-root": "gate-root" }, "success"),
+  });
+  await writeUserAgent(agentDir, "temp-agent");
+  await writeUserAgent(agentDir, "later-agent");
+  await createGate(cwd, "gate-root");
+  const handle = makeCommandCtxHandle({ cwd });
+  await requireCommand(tool, "run").handler("hang gate-root", handle.ctx);
+  await waitForRunJobCount(1);
+  const rootRequestId = progressRequestId(sentMessages[0]);
+  await requireCommand(tool, "run-after").handler(
+    "temp-agent first queued",
+    handle.ctx,
+  );
+  await requireCommand(tool, "run-after").handler(
+    "later-agent second queued",
+    handle.ctx,
+  );
+  await rm(path.join(agentDir, "agents", "temp-agent.md"));
+  await releaseGate(cwd, "gate-root");
+  await waitFor(
+    () => handle.notices.find((notice) => notice.message.startsWith("Dropped")),
+    "removed-agent drop warning",
+  );
+  expect(handle.notices).toEqual([
+    { message: "Queued temp-agent (position 1).", level: "info" },
+    { message: "Queued later-agent (position 2).", level: "info" },
+    { message: "Unknown agent: temp-agent", level: "error" },
+    {
+      message:
+        "Dropped 1 queued task after temp-agent failed to launch: later-agent.",
+      level: "warning",
+    },
+  ]);
+  expect(sentMessages).toHaveLength(2);
+  expect(getProgressState(rootRequestId)?.status).toBe("success");
+  expect(listRunJobs()).toEqual([]);
+  expect((await queueNotice(tool, cwd)).message).toBe(
+    "No queued /run-after tasks.",
+  );
+});
+
+test("/run-after cleans up a failed drain launch and starts a subsequent idle request immediately", async () => {
+  const sentMessages: SendMessageArg[] = [];
+  let failedRequestId: string | undefined;
+  const { tool, cwd, agentDir } = await setupTest({
+    sendMessage: (msg) => {
+      const details = msg.details as
+        | { agent?: unknown; requestId?: unknown }
+        | undefined;
+      if (
+        msg.customType === "subagent-progress" &&
+        details?.agent === "temp-agent"
+      ) {
+        if (typeof details.requestId !== "string") {
+          throw new Error("queued request id missing");
+        }
+        failedRequestId = details.requestId;
+        throw new Error("progress delivery failed");
+      }
+      sentMessages.push(msg);
+    },
+    piScript: gatedScript({ "gate-root": "gate-root" }, "success"),
+  });
+  await writeUserAgent(agentDir, "temp-agent");
+  await writeUserAgent(agentDir, "later-agent");
+  await createGate(cwd, "gate-root");
+  const handle = makeCommandCtxHandle({ cwd });
+  await requireCommand(tool, "run").handler("hang gate-root", handle.ctx);
+  await waitForRunJobCount(1);
+  const rootRequestId = progressRequestId(sentMessages[0]);
+  await requireCommand(tool, "run-after").handler(
+    "temp-agent first queued",
+    handle.ctx,
+  );
+  await requireCommand(tool, "run-after").handler(
+    "later-agent second queued",
+    handle.ctx,
+  );
+  await releaseGate(cwd, "gate-root");
+  await waitFor(
+    () => handle.notices.find((notice) => notice.message.startsWith("Dropped")),
+    "failed-launch drop warning",
+  );
+
+  expect(sentMessages).toHaveLength(2);
+  expect(sentMessages[0]?.customType).toBe("subagent-progress");
+  expect(sentMessages[1]?.customType).toBe("subagent-result");
+  expect(sentMessages[1]?.content).toBe("done");
+  expect(getProgressState(rootRequestId)?.status).toBe("success");
+
+  if (failedRequestId === undefined) {
+    throw new Error("failed request id missing");
+  }
+  expect(getProgressState(failedRequestId)?.status).toBe("error");
+  expect(getProgressState(failedRequestId)?.errorText).toBe(
+    "progress delivery failed",
+  );
+  expect(queryInstanceUsage(failedRequestId)?.instance.status).toBe("error");
+  expect(listRunJobs()).toEqual([]);
+  expect(handle.notices).toEqual([
+    { message: "Queued temp-agent (position 1).", level: "info" },
+    { message: "Queued later-agent (position 2).", level: "info" },
+    { message: "progress delivery failed", level: "error" },
+    {
+      message:
+        "Dropped 1 queued task after temp-agent failed to launch: later-agent.",
+      level: "warning",
+    },
+  ]);
+  expect((await queueNotice(tool, cwd)).message).toBe(
+    "No queued /run-after tasks.",
+  );
+
+  await requireCommand(tool, "run-after").handler("hang retry", handle.ctx);
+  expect(handle.notices).toHaveLength(4);
+  expect(sentMessages).toHaveLength(3);
+  expect(sentMessages[2]?.customType).toBe("subagent-progress");
+  const retryRequestId = progressRequestId(sentMessages[2]);
+  expect(retryRequestId).not.toBe(rootRequestId);
+  await waitForSentMessageCount(sentMessages, 4);
+  await waitForRunJobsCleared();
+  expect(getProgressState(retryRequestId)?.status).toBe("success");
+  expect(sentMessages[3]?.customType).toBe("subagent-result");
+  expect(listRunJobs()).toEqual([]);
+});
+
+test("/run-after drops the queue when a /run launch fails before worker handoff", async () => {
+  const sentMessages: SendMessageArg[] = [];
+  let failedRequestId: string | undefined;
+  const { tool, cwd, agentDir } = await setupTest({
+    sendMessage: (msg) => {
+      const details = msg.details as
+        | { agent?: unknown; requestId?: unknown }
+        | undefined;
+      if (
+        msg.customType === "subagent-progress" &&
+        details?.agent === "fail-agent"
+      ) {
+        if (typeof details.requestId !== "string") {
+          throw new Error("failed request id missing");
+        }
+        failedRequestId = details.requestId;
+        throw new Error("progress delivery failed");
+      }
+      sentMessages.push(msg);
+    },
+    piScript: gatedScript({ "gate-root": "gate-root" }, "success"),
+  });
+  await writeUserAgent(agentDir, "fail-agent");
+  await writeUserAgent(agentDir, "later-agent");
+  await createGate(cwd, "gate-root");
+  const handle = makeCommandCtxHandle({ cwd });
+  await requireCommand(tool, "run").handler("hang gate-root", handle.ctx);
+  await waitForRunJobCount(1);
+  const rootRequestId = progressRequestId(sentMessages[0]);
+  await requireCommand(tool, "run-after").handler(
+    "later-agent queued",
+    handle.ctx,
+  );
+  await expect(
+    requireCommand(tool, "run").handler("fail-agent direct", handle.ctx),
+  ).rejects.toThrow("progress delivery failed");
+  if (failedRequestId === undefined) {
+    throw new Error("failed request id missing");
+  }
+  expect(handle.notices).toEqual([
+    { message: "Queued later-agent (position 1).", level: "info" },
+    {
+      message: "Dropped 1 queued task after fail-agent errored: later-agent.",
+      level: "warning",
+    },
+  ]);
+  expect(getProgressState(failedRequestId)?.status).toBe("error");
+  expect(getProgressState(failedRequestId)?.errorText).toBe(
+    "progress delivery failed",
+  );
+  expect(listRunJobs().map((job) => job.requestId)).toEqual([rootRequestId]);
+  expect((await queueNotice(tool, cwd)).message).toBe(
+    "No queued /run-after tasks.",
+  );
+  await releaseGate(cwd, "gate-root");
+  await waitForSentMessageCount(sentMessages, 2);
+  await waitForRunJobsCleared();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(sentMessages).toHaveLength(2);
+  expect(sentMessages[1]?.customType).toBe("subagent-result");
+  expect(sentMessages[1]?.content).toBe("done");
+  expect(getProgressState(rootRequestId)?.status).toBe("success");
+  expect(handle.notices).toHaveLength(2);
+});
+
+test("/run-after drain launch does not pass either turn's host signal and uses live parent defaults", async () => {
+  let thinkingLevel = "off";
+  const sentMessages: SendMessageArg[] = [];
+  const { tool, cwd, agentDir } = await setupTest({
+    sendMessage: (msg) => sentMessages.push(msg),
+    thinkingLevel: () => thinkingLevel,
+    piScript: gatedScript({ "gate-root": "gate-root" }, "success", {
+      captureArgs: true,
+    }),
+  });
+  await writeUserAgent(agentDir, "live-agent");
+  await createGate(cwd, "gate-root");
+  const rootController = new AbortController();
+  const rootHandle = makeCommandCtxHandle({
+    cwd,
+    signal: rootController.signal,
+  });
+  await requireCommand(tool, "run").handler("hang gate-root", rootHandle.ctx);
+  await waitForRunJobCount(1);
+  const enqueueController = new AbortController();
+  const enqueueHandle = makeCommandCtxHandle({
+    cwd,
+    signal: enqueueController.signal,
+    model: { provider: "old-provider", id: "old-model" },
+  });
+  await requireCommand(tool, "run-after").handler(
+    "live-agent queued-live",
+    enqueueHandle.ctx,
+  );
+  enqueueController.abort("enqueue turn done");
+  thinkingLevel = "high";
+  enqueueHandle.setModel({ provider: "launch-provider", id: "launch-model" });
+  await releaseGate(cwd, "gate-root");
+  await waitForSentMessageCount(sentMessages, 2);
+  rootController.abort("drain turn done");
+  await waitForSentMessageCount(sentMessages, 4);
+  const args = await readCapturedArgs(cwd);
+  expect(flagValues(args, "--thinking")).toEqual(["high"]);
+  expect(flagValues(args, "--provider")).toEqual(["launch-provider"]);
+  expect(flagValues(args, "--model")).toEqual(["launch-model"]);
+  expect(getProgressState(progressRequestId(sentMessages[2]))?.status).toBe(
+    "success",
+  );
+  expect(enqueueHandle.notices).toEqual([
+    { message: "Queued live-agent (position 1).", level: "info" },
+  ]);
+  expect((await queueNotice(tool, cwd)).message).toBe(
+    "No queued /run-after tasks.",
+  );
+  await waitForRunJobsCleared();
+});
+
+test("/run-after drain-launched task cancels normally through /cancel-subagent", async () => {
+  const sentMessages: SendMessageArg[] = [];
+  const { tool, cwd } = await setupTest({
+    sendMessage: (msg) => sentMessages.push(msg),
+    piScript: gatedScript(
+      { "gate-root": "gate-root", "gate-queued": "gate-queued" },
+      "success",
+    ),
+  });
+  await createGate(cwd, "gate-root");
+  await createGate(cwd, "gate-queued");
+  const handle = makeCommandCtxHandle({ cwd });
+  await requireCommand(tool, "run").handler("hang gate-root", handle.ctx);
+  await waitForRunJobCount(1);
+  await requireCommand(tool, "run-after").handler(
+    "hang gate-queued",
+    handle.ctx,
+  );
+  await releaseGate(cwd, "gate-root");
+  await waitForSentMessageCount(sentMessages, 3);
+  const queuedRequestId = progressRequestId(sentMessages[2]);
+  await requireCommand(tool, "cancel-subagent").handler(
+    queuedRequestId,
+    handle.ctx,
+  );
+  await waitForRunJobsCleared();
+  expect(getProgressState(queuedRequestId)?.status).toBe("cancelled");
+  expect(handle.notices.map((notice) => notice.message)).toEqual([
+    "Queued hang (position 1).",
+    `Cancelled /run job ${queuedRequestId}.`,
+  ]);
+  expect(sentMessages).toHaveLength(3);
+});
+
+test("/run-after session_shutdown clears the queue and later completion is silent", async () => {
+  const { cwd, sentMessages, tool } = await setupHangSession();
+  const controller = new AbortController();
+  const handle = makeCommandCtxHandle({ cwd, signal: controller.signal });
+  await requireCommand(tool, "run").handler("hang root", handle.ctx);
+  await waitForRunJobCount(1);
+  const rootRequestId = progressRequestId(sentMessages[0]);
+  await requireCommand(tool, "run-after").handler("hang queued", handle.ctx);
+  await emitSessionShutdown(tool);
+  expect((await queueNotice(tool, cwd)).message).toBe(
+    "No queued /run-after tasks.",
+  );
+  expect(listRunJobs()).toHaveLength(1);
+  expect(getProgressState(rootRequestId)?.status).toBe("running");
+  expect(handle.notices).toEqual([
+    { message: "Queued hang (position 1).", level: "info" },
+  ]);
+  controller.abort("session ended");
+  await waitForRunJobsCleared();
+  expect(handle.notices).toEqual([
+    { message: "Queued hang (position 1).", level: "info" },
+  ]);
+  expect(sentMessages).toHaveLength(1);
+});
+
+test("/run-after drain launching a queued task still writes the batch bell on TTY", async () => {
+  const sentMessages: SendMessageArg[] = [];
+  const { tool, cwd } = await setupTest({
+    sendMessage: (msg) => sentMessages.push(msg),
+    piScript: `#!/bin/sh
+case "$*" in
+  *queued-bell*)
+    trap 'exit 0' TERM
+    sleep 10 &
+    wait $!
+    exit 0
+    ;;
+esac
+read -r _ < gate-root
+${emitDoneWithComplete()}
+${emitAgentEnd()}
+exit 0
+`,
+  });
+  await createGate(cwd, "gate-root");
+  const handle = makeCommandCtxHandle({ cwd });
+  const bells = await captureStdout(true, async (writes) => {
+    await requireCommand(tool, "run").handler("hang gate-root", handle.ctx);
+    await waitForRunJobCount(1);
+    await requireCommand(tool, "run-after").handler(
+      "hang queued-bell",
+      handle.ctx,
+    );
+    await releaseGate(cwd, "gate-root");
+    await waitForSentMessageCount(sentMessages, 3);
+    const queuedJob = listRunJobs()[0];
+    if (!queuedJob) throw new Error("queued job missing");
+    await requireCommand(tool, "cancel-subagent").handler(
+      queuedJob.requestId,
+      handle.ctx,
+    );
+    await waitForRunJobsCleared();
+    return writes.filter((write) => write === "\x07").length;
+  });
+  expect(bells).toBe(1);
+});
+
+test("/run-after appends at tail when registry is empty but queue is pending", async () => {
+  const sentMessages: SendMessageArg[] = [];
+  const { tool, cwd } = await setupTest({
+    sendMessage: (msg) => sentMessages.push(msg),
+  });
+  const handle = makeCommandCtxHandle({ cwd });
+  appendQueuedTask({
+    agentName: "held",
+    task: "held task",
+    launch: async () => ({ kind: "started" }),
+  });
+  await requireCommand(tool, "run-after").handler("hang tail task", handle.ctx);
+  expect(handle.notices).toEqual([
+    { message: "Queued hang (position 2).", level: "info" },
+  ]);
+  expect((await queueNotice(tool, cwd)).message).toBe(
+    "1. held held task\n2. hang tail task",
+  );
+  expect(listRunJobs()).toEqual([]);
+  expect(sentMessages).toEqual([]);
+});
+
+test("/run-after and /run-queue expose argument completions", async () => {
+  const { tool, cwd } = await setupTest();
+  await emitSessionStart(tool, cwd);
+  const runCompletions = await requireCommand(
+    tool,
+    "run",
+  ).getArgumentCompletions?.("ha");
+  const runAfterCompletions = await requireCommand(
+    tool,
+    "run-after",
+  ).getArgumentCompletions?.("ha");
+  expect(runAfterCompletions).toEqual(runCompletions);
+  expect(runAfterCompletions).toEqual([{ value: "hang", label: "hang" }]);
+  const queueCompletions = requireCommand(
+    tool,
+    "run-queue",
+  ).getArgumentCompletions;
+  for (const prefix of ["", "c", "cl", "cle", "clea", "clear"]) {
+    expect(await queueCompletions?.(prefix)).toEqual([
+      { value: "clear", label: "clear" },
+    ]);
+  }
+  for (const prefix of ["x", "ear", "clears", "clear ", "CLEAR"]) {
+    expect(await queueCompletions?.(prefix)).toEqual([]);
+  }
 });
