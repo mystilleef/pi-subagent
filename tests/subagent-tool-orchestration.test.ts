@@ -30,6 +30,9 @@ import {
   CAPTURE_ARGS_PI_SCRIPT,
   CAPTURE_PI_ARGS_SH,
   emitAgentEnd,
+  emitChildRecord,
+  emitDoneWithComplete,
+  emitMessageEnd,
   flagValues,
   getSubagentTool,
   HANG_PI_SCRIPT,
@@ -41,6 +44,7 @@ import {
   registryFixture,
   requestIdOf,
   runTool,
+  serializeChildRecord,
   setupFakePi,
   setupHooks,
   setupTest,
@@ -136,7 +140,34 @@ case "$*" in
 esac
 : > "$marker"
 read -r _ <> ${shellQuote(releasePipe)}
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"'"$text"'"},{"type":"toolCall","id":"tc-complete","name":"complete","arguments":{"outcome":"Success","status":"success"}}],"usage":{"input":1,"output":1,"totalTokens":2,"cost":{"total":0}}}}'
+case "$text" in
+  one) ${emitMessageEnd({
+    role: "assistant",
+    content: [
+      { type: "text", text: "one" },
+      {
+        type: "toolCall",
+        id: "tc-complete",
+        name: "complete",
+        arguments: { outcome: "Success", status: "success" },
+      },
+    ],
+    usage: { input: 1, output: 1, totalTokens: 2, cost: { total: 0 } },
+  })} ;;
+  two) ${emitMessageEnd({
+    role: "assistant",
+    content: [
+      { type: "text", text: "two" },
+      {
+        type: "toolCall",
+        id: "tc-complete",
+        name: "complete",
+        arguments: { outcome: "Success", status: "success" },
+      },
+    ],
+    usage: { input: 1, output: 1, totalTokens: 2, cost: { total: 0 } },
+  })} ;;
+esac
 ${emitAgentEnd()}
 exit 0
 `,
@@ -238,14 +269,14 @@ test("positive-depth subagent tool returns completed result for child failure", 
   const { binDir, cwd } = await setupFakePi();
   const finalOutput =
     "Outcome: failed at verify\nCause: parsed cause\nVerification: parsed verification\nNext: parsed next";
-  const messageEnd = JSON.stringify({
+  const messageEnd = serializeChildRecord({
     type: "message_end",
     message: {
       role: "assistant",
       content: [{ type: "text", text: finalOutput }],
     },
   });
-  const toolResultEnd = JSON.stringify({
+  const toolResultMessageEnd = serializeChildRecord({
     type: "message_end",
     message: { role: "toolResult", content: [], isError: true },
   });
@@ -253,7 +284,7 @@ test("positive-depth subagent tool returns completed result for child failure", 
     binDir,
     `#!/bin/sh
 printf '%s\n' ${shellQuote(messageEnd)}
-printf '%s\n' ${shellQuote(toolResultEnd)}
+printf '%s\n' ${shellQuote(toolResultMessageEnd)}
 ${emitAgentEnd()}
 exit 0
 `,
@@ -335,7 +366,23 @@ test("positive-depth subagent tool cancels on host abort with debug termination"
     binDir,
     `#!/bin/sh
 trap 'exit 0' TERM
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"partial"}],"usage":{"input":1,"output":1,"totalTokens":2,"cost":{"total":0}}}}'
+${emitMessageEnd({
+  role: "assistant",
+  content: [
+    {
+      type: "text",
+      text: "partial",
+    },
+  ],
+  usage: {
+    input: 1,
+    output: 1,
+    totalTokens: 2,
+    cost: {
+      total: 0,
+    },
+  },
+})}
 sleep 10 &
 wait $!
 `,
@@ -660,7 +707,7 @@ Runtime prompt`,
     binDir,
     `#!/bin/sh
 ${CAPTURE_PI_ARGS_SH}
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"},{"type":"toolCall","id":"tc-complete","name":"complete","arguments":{"outcome":"Success","status":"success"}}],"usage":{"input":1,"output":1,"totalTokens":2,"cost":{"total":0}}}}'
+${emitDoneWithComplete()}
 ${emitAgentEnd()}
 exit 0
 `,
@@ -1028,9 +1075,75 @@ describe("lifecycle accounting details and terminal reconciliation", () => {
     const { tool, cwd } = await setupTest({
       sendMessage: (msg) => sentMessages.push(msg),
       piScript: `#!/bin/sh
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","name":"bash","id":"tc-1","arguments":{"command":"ls"}}],"usage":{"input":10,"output":5,"cacheRead":2,"cacheWrite":1,"totalTokens":18,"cost":{"total":0.25}}}}'
-printf '%s\n' '{"type":"tool_result_end","message":{"role":"toolResult","toolCallId":"tc-1","content":[{"type":"text","text":"ok"}]}}'
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","name":"read","id":"tc-2","arguments":{"path":"README.md"}},{"type":"text","text":"done"},{"type":"toolCall","id":"tc-complete","name":"complete","arguments":{"outcome":"Success","status":"success"}}],"usage":{"input":4,"output":6,"cacheRead":0,"cacheWrite":0,"totalTokens":10,"cost":{"total":0.10}}}}'
+${emitMessageEnd({
+  role: "assistant",
+  content: [
+    {
+      type: "toolCall",
+      name: "bash",
+      id: "tc-1",
+      arguments: {
+        command: "ls",
+      },
+    },
+  ],
+  usage: {
+    input: 10,
+    output: 5,
+    cacheRead: 2,
+    cacheWrite: 1,
+    totalTokens: 18,
+    cost: {
+      total: 0.25,
+    },
+  },
+})}
+${emitMessageEnd({
+  role: "toolResult",
+  toolCallId: "tc-1",
+  content: [
+    {
+      type: "text",
+      text: "ok",
+    },
+  ],
+})}
+${emitMessageEnd({
+  role: "assistant",
+  content: [
+    {
+      type: "toolCall",
+      name: "read",
+      id: "tc-2",
+      arguments: {
+        path: "README.md",
+      },
+    },
+    {
+      type: "text",
+      text: "done",
+    },
+    {
+      type: "toolCall",
+      id: "tc-complete",
+      name: "complete",
+      arguments: {
+        outcome: "Success",
+        status: "success",
+      },
+    },
+  ],
+  usage: {
+    input: 4,
+    output: 6,
+    cacheRead: 0,
+    cacheWrite: 0,
+    totalTokens: 10,
+    cost: {
+      total: 0.1,
+    },
+  },
+})}
 ${emitAgentEnd()}
 exit 0
 `,
@@ -1165,6 +1278,58 @@ exit 7
   test("persists one reconciled terminal usage entry for depth-0 root tool runs and none for nested runs", async () => {
     const appended: Array<{ customType: string; data: unknown }> = [];
     const sentMessages: SendMessageArg[] = [];
+    const nestedUpdateLine = (childId: string) =>
+      emitChildRecord({
+        type: "tool_execution_update",
+        toolCallId: "tc-nested",
+        toolName: "subagent",
+        args: {},
+        partialResult: {
+          content: [{ type: "text", text: "running" }],
+          details: {
+            mode: "single",
+            agentScope: "both",
+            projectAgentsDir: null,
+            results: [
+              {
+                agent: "worker",
+                instanceName: "nested-fox",
+                agentSource: "user",
+                task: "",
+                exitCode: 0,
+                finalOutput: "",
+                stderr: "",
+                usage: {
+                  input: 0,
+                  output: 0,
+                  cacheRead: 0,
+                  cacheWrite: 0,
+                  cost: 0,
+                  contextTokens: 0,
+                  turns: 0,
+                },
+              },
+            ],
+            usageTree: {
+              id: childId,
+              agent: "worker",
+              instanceName: "nested-fox",
+              ordinal: 1,
+              startedAt: 1000,
+              status: "running",
+              usage: {
+                input: 7,
+                output: 3,
+                cacheRead: 0,
+                cacheWrite: 0,
+                cost: 0.01,
+                turns: 1,
+              },
+              children: [],
+            },
+          },
+        },
+      });
     const { tool, cwd } = await setupTest({
       sendMessage: (msg) => sentMessages.push(msg),
       appendEntry: (customType, data) => {
@@ -1172,11 +1337,36 @@ exit 7
       },
       piScript: `#!/bin/sh
 case "$*" in
-  *nested-run*) child_id="nested-child-d1" ;;
-  *) child_id="nested-child-d0" ;;
+  *nested-run*) ${nestedUpdateLine("nested-child-d1")} ;;
+  *) ${nestedUpdateLine("nested-child-d0")} ;;
 esac
-printf '%s\n' '{"type":"tool_execution_update","toolCallId":"tc-nested","toolName":"subagent","args":{},"partialResult":{"content":[{"type":"text","text":"running"}],"details":{"mode":"single","agentScope":"both","projectAgentsDir":null,"results":[{"agent":"worker","instanceName":"nested-fox","agentSource":"user","task":"","exitCode":0,"finalOutput":"","stderr":"","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"cost":0,"contextTokens":0,"turns":0}}],"usageTree":{"id":"'"$child_id"'","agent":"worker","instanceName":"nested-fox","ordinal":1,"startedAt":1000,"status":"running","usage":{"input":7,"output":3,"cacheRead":0,"cacheWrite":0,"cost":0.01,"turns":1},"children":[]}}}}'
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"},{"type":"toolCall","id":"tc-complete","name":"complete","arguments":{"outcome":"Success","status":"success"}}],"usage":{"input":10,"output":5,"cacheRead":0,"cacheWrite":0,"cost":{"total":0.02}}}}'
+${emitMessageEnd({
+  role: "assistant",
+  content: [
+    {
+      type: "text",
+      text: "done",
+    },
+    {
+      type: "toolCall",
+      id: "tc-complete",
+      name: "complete",
+      arguments: {
+        outcome: "Success",
+        status: "success",
+      },
+    },
+  ],
+  usage: {
+    input: 10,
+    output: 5,
+    cacheRead: 0,
+    cacheWrite: 0,
+    cost: {
+      total: 0.02,
+    },
+  },
+})}
 ${emitAgentEnd()}
 exit 0
 `,

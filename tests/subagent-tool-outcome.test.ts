@@ -21,6 +21,8 @@ import {
   createDefaultFakeTheme,
   emitAgentEnd,
   emitAgentSettled,
+  emitBashToolCall,
+  emitChildRecord,
   emitDoneWithComplete,
   emitMessageEnd,
   flagValues,
@@ -32,6 +34,7 @@ import {
   readCapturedArgs,
   requestIdOf,
   runTool,
+  serializeChildRecord,
   setupFakePi,
   setupHooks,
   setupTest,
@@ -127,7 +130,7 @@ exit 0
 
 test("subagent tool with custom tools allows child to call complete", async () => {
   const sentMessages: SendMessageArg[] = [];
-  const asstMessage = JSON.stringify({
+  const asstMessage = serializeChildRecord({
     type: "message_end",
     message: {
       role: "assistant",
@@ -141,15 +144,15 @@ test("subagent tool with custom tools allows child to call complete", async () =
       ],
     },
   });
-  const toolResultMsg = JSON.stringify({
-    type: "tool_result_end",
+  const toolResultMsg = serializeChildRecord({
+    type: "message_end",
     message: {
       role: "toolResult",
       toolCallId: "tc-custom-complete",
       details: { outcome: "custom tools completed" },
     },
   });
-  const agentEndMsg = JSON.stringify({
+  const agentEndMsg = serializeChildRecord({
     type: "agent_end",
     messages: [],
   });
@@ -198,7 +201,7 @@ test("subagent tool sends result card when fake pi exits normally", async () => 
   expect(sentMessages.at(-1)?.content).toBe("done");
 });
 
-test("subagent tool sends result card when fake pi emits agent_end but stays alive", async () => {
+test("subagent tool sends result card when fake pi emits agent_settled but stays alive", async () => {
   process.env.PI_SUBAGENT_AGENT_END_GRACE_MS = "25";
   const sentMessages: SendMessageArg[] = [];
   const { tool, cwd } = await setupTest({
@@ -206,6 +209,7 @@ test("subagent tool sends result card when fake pi emits agent_end but stays ali
     piScript: `#!/bin/sh
 ${emitDoneWithComplete()}
 ${emitAgentEnd([])}
+${emitAgentSettled()}
 case "$*" in
   *agent-end-no-exit*) sleep 10 ;;
 esac
@@ -232,8 +236,37 @@ test("subagent tool hides agent_end_timeout metadata outside debug", async () =>
   const { tool, cwd } = await setupTest({
     sendMessage: (msg) => sentMessages.push(msg),
     piScript: `#!/bin/sh
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Outcome: completed after timeout"},{"type":"toolCall","id":"tc-complete","name":"complete","arguments":{"outcome":"Outcome: completed after timeout","status":"success"}}],"api":"fake","provider":"fake","model":"fake","usage":{"input":1,"output":1,"totalTokens":2,"cost":{"total":0}}}}'
+${emitMessageEnd({
+  role: "assistant",
+  content: [
+    {
+      type: "text",
+      text: "Outcome: completed after timeout",
+    },
+    {
+      type: "toolCall",
+      id: "tc-complete",
+      name: "complete",
+      arguments: {
+        outcome: "Outcome: completed after timeout",
+        status: "success",
+      },
+    },
+  ],
+  api: "fake",
+  provider: "fake",
+  model: "fake",
+  usage: {
+    input: 1,
+    output: 1,
+    totalTokens: 2,
+    cost: {
+      total: 0,
+    },
+  },
+})}
 ${emitAgentEnd([])}
+${emitAgentSettled()}
 sleep 10
 `,
   });
@@ -258,13 +291,43 @@ sleep 10
   );
 });
 
-test("subagent tool falls back to agent_end messages", async () => {
+test("subagent tool ignores agent_end snapshot messages as a fallback", async () => {
   const sentMessages: SendMessageArg[] = [];
   const { binDir, cwd } = await setupFakePi();
   await installFakePi(
     binDir,
     `#!/bin/sh
-printf '%s\n' '{"type":"agent_end","messages":[{"role":"assistant","content":[{"type":"text","text":"from agent_end"},{"type":"toolCall","id":"tc-complete","name":"complete","arguments":{"outcome":"Success","status":"success"}}],"usage":{"input":2,"output":3,"totalTokens":5,"cost":{"total":0.01}}}]}'
+${emitChildRecord({
+  type: "agent_end",
+  messages: [
+    {
+      role: "assistant",
+      content: [
+        {
+          type: "text",
+          text: "from agent_end",
+        },
+        {
+          type: "toolCall",
+          id: "tc-complete",
+          name: "complete",
+          arguments: {
+            outcome: "Success",
+            status: "success",
+          },
+        },
+      ],
+      usage: {
+        input: 2,
+        output: 3,
+        totalTokens: 5,
+        cost: {
+          total: 0.01,
+        },
+      },
+    },
+  ],
+})}
 exit 0
 `,
   );
@@ -273,9 +336,13 @@ exit 0
   });
   await runTool(tool, { agent: "hang", task: "test" }, makeBareCtx(cwd));
   await waitForSentMessageCount(sentMessages, 2);
-  expect(sentMessages.at(-1)?.content).toBe("from agent_end");
+  expect(sentMessages.at(-1)?.content).toBe(
+    `(failed) ${formatAgentFailure(MISSING_COMPLETE_REASON)}`,
+  );
   const details = sentMessages.at(-1)?.details as SubagentDetails;
-  expect(details.results[0]?.usage.input).toBe(2);
+  expect(details.results[0]?.finalOutput).toBe("");
+  expect(details.results[0]?.outcome).toBeUndefined();
+  expect(details.results[0]?.usage.input).toBe(0);
 });
 
 test("subagent tool keeps long semantic parent fields without truncation", async () => {
@@ -283,7 +350,7 @@ test("subagent tool keeps long semantic parent fields without truncation", async
   const { binDir, cwd } = await setupFakePi();
   const longOutcome = `shipped ${"x".repeat(2_001)}`;
   const finalOutput = `${longOutcome}\nVerification: bun test\nNext: none`;
-  const messageEnd = JSON.stringify({
+  const messageEnd = serializeChildRecord({
     type: "message_end",
     message: {
       role: "assistant",
@@ -326,7 +393,7 @@ test("subagent tool returns semantic parent text while preserving full details",
   const { binDir, cwd } = await setupFakePi();
   const finalOutput =
     "Migration applied to 3 tables.\nAll tests pass.\nNo rollback needed.\nExtra line.";
-  const messageEnd = JSON.stringify({
+  const messageEnd = serializeChildRecord({
     type: "message_end",
     message: {
       role: "assistant",
@@ -374,14 +441,14 @@ test("subagent tool failure sends error result via sent messages", async () => {
   const { binDir, cwd } = await setupFakePi();
   const finalOutput =
     "Outcome: failed at verify\nCause: parsed cause\nVerification: parsed verification\nNext: parsed next";
-  const messageEnd = JSON.stringify({
+  const messageEnd = serializeChildRecord({
     type: "message_end",
     message: {
       role: "assistant",
       content: [{ type: "text", text: finalOutput }],
     },
   });
-  const toolResultEnd = JSON.stringify({
+  const toolResultMessageEnd = serializeChildRecord({
     type: "message_end",
     message: { role: "toolResult", content: [], isError: true },
   });
@@ -389,7 +456,7 @@ test("subagent tool failure sends error result via sent messages", async () => {
     binDir,
     `#!/bin/sh
 printf '%s\n' ${shellQuote(messageEnd)}
-printf '%s\n' ${shellQuote(toolResultEnd)}
+printf '%s\n' ${shellQuote(toolResultMessageEnd)}
 ${emitAgentEnd()}
 exit 0
 `,
@@ -415,7 +482,7 @@ exit 0
 test("subagent tool errorMessage failure sends error result via sent messages", async () => {
   const sentMessages: SendMessageArg[] = [];
   const { binDir, cwd } = await setupFakePi();
-  const messageEnd = JSON.stringify({
+  const messageEnd = serializeChildRecord({
     type: "message_end",
     message: {
       role: "assistant",
@@ -451,7 +518,34 @@ test("subagent tool leaves context window unknown for unknown metadata", async (
   await installFakePi(
     binDir,
     `#!/bin/sh
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Outcome: hello"},{"type":"toolCall","id":"tc-complete","name":"complete","arguments":{"outcome":"Success","status":"success"}}],"provider":"unknown-provider","model":"unknown-model","usage":{"input":10,"output":20,"totalTokens":30,"cost":{"total":0.001}}}}'
+${emitMessageEnd({
+  role: "assistant",
+  content: [
+    {
+      type: "text",
+      text: "Outcome: hello",
+    },
+    {
+      type: "toolCall",
+      id: "tc-complete",
+      name: "complete",
+      arguments: {
+        outcome: "Success",
+        status: "success",
+      },
+    },
+  ],
+  provider: "unknown-provider",
+  model: "unknown-model",
+  usage: {
+    input: 10,
+    output: 20,
+    totalTokens: 30,
+    cost: {
+      total: 0.001,
+    },
+  },
+})}
 ${emitAgentEnd()}
 exit 0
 `,
@@ -471,9 +565,21 @@ test("subagent tool accumulates toolCount in progress state", async () => {
   await installFakePi(
     binDir,
     `#!/bin/sh
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","name":"bash","id":"1","arguments":{"command":"ls"}}]}}'
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","name":"read","id":"2","arguments":{"path":"/tmp/x"}}]}}'
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"},{"type":"toolCall","id":"tc-complete","name":"complete","arguments":{"outcome":"Success","status":"success"}}],"usage":{"input":1,"output":1,"totalTokens":2,"cost":{"total":0}}}}'
+${emitBashToolCall("1")}
+${emitMessageEnd({
+  role: "assistant",
+  content: [
+    {
+      type: "toolCall",
+      name: "read",
+      id: "2",
+      arguments: {
+        path: "/tmp/x",
+      },
+    },
+  ],
+})}
+${emitDoneWithComplete()}
 ${emitAgentEnd()}
 exit 0
 `,
@@ -493,7 +599,7 @@ test("subagent tool preserves stopReason error after agent_end timeout", async (
   const sentMessages: SendMessageArg[] = [];
   process.env.PI_SUBAGENT_DEBUG_ENABLED = "1";
   const { binDir, cwd } = await setupFakePi();
-  const messageEnd = JSON.stringify({
+  const messageEnd = serializeChildRecord({
     type: "message_end",
     message: {
       role: "assistant",
@@ -537,7 +643,7 @@ test("subagent tool fails agent_end timeout with tool-only transcript", async ()
     binDir,
     `#!/bin/sh
 trap 'exit 0' TERM
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","name":"bash","id":"tc-1","arguments":{"command":"ls"}}]}}'
+${emitBashToolCall("tc-1")}
 ${emitAgentEnd()}
 ${emitAgentSettled()}
 sleep 10 &
@@ -591,8 +697,46 @@ test("subagent tool debug hygiene: child messages stay in details only for debug
   await installFakePi(
     binDir,
     `#!/bin/sh
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","name":"bash","id":"tc-1","arguments":{"command":"SECRET_DEBUG"}}]}}'
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Outcome: hello"},{"type":"toolCall","id":"tc-complete","name":"complete","arguments":{"outcome":"Success","status":"success"}}],"model":"gpt-4","usage":{"input":1,"output":1,"totalTokens":2,"cost":{"total":0}}}}'
+${emitMessageEnd({
+  role: "assistant",
+  content: [
+    {
+      type: "toolCall",
+      name: "bash",
+      id: "tc-1",
+      arguments: {
+        command: "SECRET_DEBUG",
+      },
+    },
+  ],
+})}
+${emitMessageEnd({
+  role: "assistant",
+  content: [
+    {
+      type: "text",
+      text: "Outcome: hello",
+    },
+    {
+      type: "toolCall",
+      id: "tc-complete",
+      name: "complete",
+      arguments: {
+        outcome: "Success",
+        status: "success",
+      },
+    },
+  ],
+  model: "gpt-4",
+  usage: {
+    input: 1,
+    output: 1,
+    totalTokens: 2,
+    cost: {
+      total: 0,
+    },
+  },
+})}
 ${emitAgentEnd()}
 printf '%s\n' 'STDERR_DEBUG' >&2
 exit 0
@@ -665,7 +809,24 @@ test("subagent tool logs unknown event diagnostics only for authorized debug", a
 printf '%s\n' '{"type":"future_event","payload":1}'
 printf '%s\n' '{ not json }'
 printf '\n'
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Outcome: diagnostics"},{"type":"toolCall","id":"tc-complete","name":"complete","arguments":{"outcome":"Success","status":"success"}}]}}'
+${emitMessageEnd({
+  role: "assistant",
+  content: [
+    {
+      type: "text",
+      text: "Outcome: diagnostics",
+    },
+    {
+      type: "toolCall",
+      id: "tc-complete",
+      name: "complete",
+      arguments: {
+        outcome: "Success",
+        status: "success",
+      },
+    },
+  ],
+})}
 ${emitAgentEnd([])}
 exit 0
 `,
@@ -732,7 +893,7 @@ test("final success result uses renderedByMessage to avoid duplicate rendering",
 
 test("subagent tool successful run with complete tool preserves outcome in details without finalOutput mutation", async () => {
   const sentMessages: SendMessageArg[] = [];
-  const asstMessage = JSON.stringify({
+  const asstMessage = serializeChildRecord({
     type: "message_end",
     message: {
       role: "assistant",
@@ -747,15 +908,15 @@ test("subagent tool successful run with complete tool preserves outcome in detai
       ],
     },
   });
-  const toolResultMsg = JSON.stringify({
-    type: "tool_result_end",
+  const toolResultMsg = serializeChildRecord({
+    type: "message_end",
     message: {
       role: "toolResult",
       toolCallId: "tc-complete-1",
       details: { outcome: "Successfully done" },
     },
   });
-  const agentEndMsg = JSON.stringify({
+  const agentEndMsg = serializeChildRecord({
     type: "agent_end",
     messages: [],
   });
@@ -793,7 +954,7 @@ exit 0
 
 test("subagent tool with tool-only complete preserves outcome with empty finalOutput", async () => {
   const sentMessages: SendMessageArg[] = [];
-  const asstMessage = JSON.stringify({
+  const asstMessage = serializeChildRecord({
     type: "message_end",
     message: {
       role: "assistant",
@@ -810,15 +971,15 @@ test("subagent tool with tool-only complete preserves outcome with empty finalOu
       ],
     },
   });
-  const toolResultMsg = JSON.stringify({
-    type: "tool_result_end",
+  const toolResultMsg = serializeChildRecord({
+    type: "message_end",
     message: {
       role: "toolResult",
       toolCallId: "tc-complete-2",
       details: { outcome: "Only completed without text" },
     },
   });
-  const agentEndMsg = JSON.stringify({
+  const agentEndMsg = serializeChildRecord({
     type: "agent_end",
     messages: [],
   });
@@ -849,7 +1010,7 @@ exit 0
 
 test("subagent tool failure keeps existing content/error semantics with no outcome field", async () => {
   const sentMessages: SendMessageArg[] = [];
-  const asstMessage = JSON.stringify({
+  const asstMessage = serializeChildRecord({
     type: "message_end",
     message: {
       role: "assistant",
@@ -867,8 +1028,8 @@ test("subagent tool failure keeps existing content/error semantics with no outco
       ],
     },
   });
-  const toolResultMsg = JSON.stringify({
-    type: "tool_result_end",
+  const toolResultMsg = serializeChildRecord({
+    type: "message_end",
     message: {
       role: "toolResult",
       toolCallId: "tc-complete-3",
@@ -876,7 +1037,7 @@ test("subagent tool failure keeps existing content/error semantics with no outco
       details: { outcome: "Failed outcome but it will be ignored" },
     },
   });
-  const agentEndMsg = JSON.stringify({
+  const agentEndMsg = serializeChildRecord({
     type: "agent_end",
     messages: [],
   });
@@ -923,7 +1084,7 @@ test("subagent tool reported failure notifies, sends parent text and agrees on e
   const notices: Array<{ message: string; level: string }> = [];
   const sentMessages: SendMessageArg[] = [];
   const appendEntries: Array<{ customType: string; data: unknown }> = [];
-  const assistant = JSON.stringify({
+  const assistant = serializeChildRecord({
     type: "message_end",
     message: {
       role: "assistant",

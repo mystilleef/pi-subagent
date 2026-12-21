@@ -30,37 +30,12 @@ describe("parseChildEventLine", () => {
         content: "hi",
       });
     });
-    test("tool_result_end", () => {
+    test("agent_settled", () => {
       const r = known(
-        JSON.stringify({
-          type: "tool_result_end",
-          message: {
-            role: "user",
-            content: [{ type: "tool_result", tool_use_id: "abc" }],
-          },
-        }),
+        JSON.stringify({ type: "agent_settled", aborted: false }),
       );
-      expect(r.event.type).toBe("tool_result_end");
-      expect((r.event as { message: unknown }).message).toBeDefined();
-    });
-    test("agent_end with messages and stopReason", () => {
-      const r = known(
-        JSON.stringify({
-          type: "agent_end",
-          messages: [{ role: "assistant", content: "done" }],
-          stopReason: "end_turn",
-        }),
-      );
-      expect(r.event.type).toBe("agent_end");
-      expect((r.event as { messages?: unknown }).messages).toBeDefined();
-      expect((r.event as { stopReason?: string }).stopReason).toBe("end_turn");
-    });
-    test("agent_end without messages", () => {
-      const r = known(
-        JSON.stringify({ type: "agent_end", stopReason: "max_tokens" }),
-      );
-      expect(r.event.type).toBe("agent_end");
-      expect((r.event as { messages?: unknown }).messages).toBeUndefined();
+      expect(r.event.type).toBe("agent_settled");
+      expect((r.event as { aborted?: boolean }).aborted).toBe(false);
     });
   });
 
@@ -507,53 +482,6 @@ describe("parseChildEventLine", () => {
     });
   });
 
-  describe("tool_result_end completion shapes", () => {
-    test("tool_result_end with tool_use_id parses as known", () => {
-      const r = known(
-        JSON.stringify({
-          type: "tool_result_end",
-          message: {
-            role: "user",
-            content: [
-              {
-                type: "tool_result",
-                tool_use_id: "toolu_abc123",
-                content: [{ type: "text", text: "result" }],
-              },
-            ],
-          },
-        }),
-      );
-      expect(r.event.type).toBe("tool_result_end");
-      const msg = (r.event as { message: { role: string; content: unknown[] } })
-        .message;
-      expect(msg.role).toBe("user");
-    });
-    test("tool_result_end with error content parses as known", () => {
-      const r = known(
-        JSON.stringify({
-          type: "tool_result_end",
-          message: {
-            role: "toolResult",
-            content: [{ type: "text", text: "error output" }],
-            isError: true,
-          },
-        }),
-      );
-      expect(r.event.type).toBe("tool_result_end");
-    });
-    test("tool_result_end without message is unknown", () => {
-      const r = parseChildEventLine(
-        JSON.stringify({ type: "tool_result_end" }),
-      );
-      expect(r.kind).toBe("known");
-    });
-    test("tool_result_end with empty message parses as known", () => {
-      const r = known(JSON.stringify({ type: "tool_result_end", message: {} }));
-      expect(r.event.type).toBe("tool_result_end");
-    });
-  });
-
   describe("unknown events", () => {
     test("unknown type field", () => {
       const r = parseChildEventLine(
@@ -895,44 +823,37 @@ describe("parseChildEventLine tool_execution_update validation", () => {
 });
 
 describe("parseChildEventLine known event types", () => {
-  test.each([
-    {
-      name: "message_end event returns known",
-      type: "message_end",
-      role: "assistant",
-      content: "done",
-      expectedType: "message_end",
-    },
-    {
-      name: "tool_result_end event returns known",
-      type: "tool_result_end",
-      role: "tool",
-      content: "result",
-      expectedType: "tool_result_end",
-    },
-  ])("$name", (row) => {
+  test("message_end event returns known", () => {
     const event = {
-      type: row.type,
-      message: { role: row.role, content: row.content },
+      type: "message_end",
+      message: { role: "assistant", content: "done" },
     };
     const result = parseChildEventLine(JSON.stringify(event));
     expect(result.kind).toBe("known");
     if (result.kind === "known") {
-      expect(result.event.type).toBe(row.expectedType);
+      expect(result.event.type).toBe("message_end");
     }
   });
 
-  test("agent_end event returns known", () => {
+  test("ignored pi session event returns unknown", () => {
+    const event = {
+      type: "tool_execution_start",
+      toolCallId: "tc-1",
+      toolName: "bash",
+      args: { command: "ls" },
+    };
+    const result = parseChildEventLine(JSON.stringify(event));
+    expect(result.kind).toBe("unknown");
+  });
+
+  test("agent_end event returns unknown", () => {
     const event = {
       type: "agent_end",
       messages: [],
-      stopReason: "completed",
+      willRetry: false,
     };
     const result = parseChildEventLine(JSON.stringify(event));
-    expect(result.kind).toBe("known");
-    if (result.kind === "known") {
-      expect(result.event.type).toBe("agent_end");
-    }
+    expect(result.kind).toBe("unknown");
   });
 });
 

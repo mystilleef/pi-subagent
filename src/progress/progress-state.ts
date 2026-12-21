@@ -13,6 +13,7 @@ import type {
   SubagentDetails,
   ToolActivity,
 } from "../shared/types.js";
+import { isPlainRecord } from "../shared/usage-validation.js";
 
 export type ThemeBg = "toolPendingBg" | "toolSuccessBg" | "toolErrorBg";
 
@@ -58,7 +59,6 @@ export interface SubagentProgressState {
   durationMs?: number | undefined;
   activeToolActivity?: ToolActivity | undefined;
   lastToolPreview?: string | undefined;
-  toolResultCompleted?: boolean | undefined;
   toolCount: number;
   inputTokens?: number | undefined;
   outputTokens?: number | undefined;
@@ -134,14 +134,13 @@ export function getLatestBatchProgressStates(): SubagentProgressState[] {
 
 type ProgressTransientFields = Pick<
   SubagentProgressState,
-  "activeToolActivity" | "lastToolPreview" | "toolResultCompleted"
+  "activeToolActivity" | "lastToolPreview"
 >;
 
 function stripTransientFields(
   merged: SubagentProgressState,
 ): Omit<SubagentProgressState, keyof ProgressTransientFields> {
-  const { activeToolActivity, lastToolPreview, toolResultCompleted, ...base } =
-    merged;
+  const { activeToolActivity, lastToolPreview, ...base } = merged;
   return base;
 }
 
@@ -263,7 +262,6 @@ export interface DetailsProgress {
   activityText?: string;
   activeToolActivity?: ToolActivity;
   progressLastToolPreview?: string;
-  toolResultCompleted?: boolean;
   newToolCallIds: string[];
 }
 
@@ -285,7 +283,6 @@ function extractProgressFromExistingProgress(
     activeToolActivity?: ToolActivity | undefined;
     lastToolPreview?: string | undefined;
     toolCalls: { id: string; preview: string }[];
-    toolResultCompleted?: boolean | undefined;
   },
   seenToolCallIds: Set<string>,
   state: DetailsProgress,
@@ -306,9 +303,6 @@ function extractProgressFromExistingProgress(
       : undefined;
   if (truncatedPreview) {
     state.progressLastToolPreview = truncatedPreview;
-  }
-  if (progress.toolResultCompleted) {
-    state.toolResultCompleted = true;
   }
   const hasToolCalls = progress.toolCalls.some(isDerivedToolCall);
   for (const toolCall of progress.toolCalls) {
@@ -358,15 +352,11 @@ export function extractProgressFromDetails(
   return state;
 }
 
-function isObjectWith(part: unknown): part is Record<string, unknown> {
-  return typeof part === "object" && part !== null;
-}
-
 function isDerivedToolCall(part: unknown): part is {
   id: string;
   preview: string;
 } {
-  if (!isObjectWith(part)) return false;
+  if (!isPlainRecord(part)) return false;
   return typeof part["id"] === "string" && typeof part["preview"] === "string";
 }
 
@@ -376,7 +366,7 @@ export function isToolCallPart(part: unknown): part is {
   name: string;
   arguments?: Record<string, unknown>;
 } {
-  if (!isObjectWith(part)) return false;
+  if (!isPlainRecord(part)) return false;
   return (
     part["type"] === "toolCall" &&
     typeof part["id"] === "string" &&

@@ -12,11 +12,16 @@ import type {
 import type { SendMessageArg } from "./helpers.js";
 import {
   emitAgentEnd,
+  emitBashToolCall,
+  emitDoneWithComplete,
+  emitMessageEnd,
   getSubagentTool,
   installFakePi,
+  makeAssistantMessage,
   makeBareCtx,
   makeSubagentToolUpdateLine,
   runTool,
+  serializeChildRecord,
   setupFakePi,
   setupHooks,
   setupTest,
@@ -33,7 +38,7 @@ test("host onUpdate callback is forwarded to lifecycle for running jobs", async 
   const { tool, cwd } = await setupTest({
     sendMessage: (msg) => sentMessages.push(msg),
     piScript: `#!/bin/sh
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"},{"type":"toolCall","id":"tc-complete","name":"complete","arguments":{"outcome":"Success","status":"success"}}],"usage":{"input":1,"output":1,"totalTokens":2,"cost":{"total":0}}}}'
+${emitDoneWithComplete()}
 ${emitAgentEnd()}
 exit 0
 `,
@@ -104,8 +109,8 @@ test("live partial updates are forwarded to host callback with correct shape", a
   await installFakePi(
     binDir,
     `#!/bin/sh
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","name":"bash","id":"tc-1","arguments":{"command":"ls"}}]}}'
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"},{"type":"toolCall","id":"tc-complete","name":"complete","arguments":{"outcome":"Success","status":"success"}}],"usage":{"input":1,"output":1,"totalTokens":2,"cost":{"total":0}}}}'
+${emitBashToolCall("tc-1")}
+${emitDoneWithComplete()}
 ${emitAgentEnd()}
 exit 0
 `,
@@ -147,8 +152,12 @@ test("hostOnUpdate is called when fingerprint changes between updates", async ()
     partialUpdates.push(partial);
   };
   const { binDir, cwd } = await setupFakePi();
-  const line1 = makeSubagentToolUpdateLine("first update", "inst-1");
-  const line2 = makeSubagentToolUpdateLine("second update", "inst-1");
+  const line1 = makeSubagentToolUpdateLine("first update", {
+    instanceName: "inst-1",
+  });
+  const line2 = makeSubagentToolUpdateLine("second update", {
+    instanceName: "inst-1",
+  });
   await installFakePi(
     binDir,
     `#!/bin/sh
@@ -186,8 +195,20 @@ test("partial updates contain meaningful activity text from child progress", asy
   await installFakePi(
     binDir,
     `#!/bin/sh
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","name":"bash","id":"tc-1","arguments":{"command":"echo hello"}}]}}'
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"},{"type":"toolCall","id":"tc-complete","name":"complete","arguments":{"outcome":"Success","status":"success"}}],"usage":{"input":1,"output":1,"totalTokens":2,"cost":{"total":0}}}}'
+${emitMessageEnd({
+  role: "assistant",
+  content: [
+    {
+      type: "toolCall",
+      name: "bash",
+      id: "tc-1",
+      arguments: {
+        command: "echo hello",
+      },
+    },
+  ],
+})}
+${emitDoneWithComplete()}
 ${emitAgentEnd()}
 exit 0
 `,
@@ -228,8 +249,8 @@ test("partial updates preserve progress state patching and progress card renders
   await installFakePi(
     binDir,
     `#!/bin/sh
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","name":"bash","id":"tc-1","arguments":{"command":"ls"}}]}}'
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"},{"type":"toolCall","id":"tc-complete","name":"complete","arguments":{"outcome":"Success","status":"success"}}],"usage":{"input":1,"output":1,"totalTokens":2,"cost":{"total":0}}}}'
+${emitBashToolCall("tc-1")}
+${emitDoneWithComplete()}
 ${emitAgentEnd()}
 exit 0
 `,
@@ -271,7 +292,24 @@ test("failure path with callback does not throw and returns structured error", a
   await installFakePi(
     binDir,
     `#!/bin/sh
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"error occurred"}],"usage":{"input":1,"output":1,"totalTokens":2,"cost":{"total":0}},"errorMessage":"test error"}}'
+${emitMessageEnd({
+  role: "assistant",
+  content: [
+    {
+      type: "text",
+      text: "error occurred",
+    },
+  ],
+  usage: {
+    input: 1,
+    output: 1,
+    totalTokens: 2,
+    cost: {
+      total: 0,
+    },
+  },
+  errorMessage: "test error",
+})}
 ${emitAgentEnd()}
 exit 1
 `,
@@ -305,7 +343,23 @@ test("cancellation path with callback does not throw and returns structured canc
   await installFakePi(
     binDir,
     `#!/bin/sh
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"working"}],"usage":{"input":1,"output":1,"totalTokens":2,"cost":{"total":0}}}}'
+${emitMessageEnd({
+  role: "assistant",
+  content: [
+    {
+      type: "text",
+      text: "working",
+    },
+  ],
+  usage: {
+    input: 1,
+    output: 1,
+    totalTokens: 2,
+    cost: {
+      total: 0,
+    },
+  },
+})}
 sleep 5
 `,
   );
@@ -328,7 +382,7 @@ sleep 5
   expect(result.details.renderedByMessage).toBe(true);
 });
 
-const BASH_LS_TOOL_CALL = JSON.stringify({
+const BASH_LS_TOOL_CALL = serializeChildRecord({
   type: "message_end",
   message: {
     role: "assistant",
@@ -348,7 +402,7 @@ function makeSubagentSnapshotUpdateLine(
   usageTree: UsageInstanceNode,
   instanceName = "keen-fox",
 ): string {
-  return JSON.stringify({
+  return serializeChildRecord({
     type: "tool_execution_update",
     toolName: "subagent",
     partialResult: {
@@ -412,7 +466,7 @@ test.each([
     const { tool, cwd } = await setupTest({
       piScript: `#!/bin/sh
 ${repeated}
-printf '%s\\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"},{"type":"toolCall","id":"tc-complete","name":"complete","arguments":{"outcome":"Success","status":"success"}}],"usage":{"input":1,"output":1,"totalTokens":2,"cost":{"total":0}}}}'
+${emitDoneWithComplete()}
 ${emitAgentEnd()}
 exit 0
 `,
@@ -469,9 +523,21 @@ test("distinct progress events reach callback despite deduplication guard", asyn
   await installFakePi(
     binDir,
     `#!/bin/sh
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","name":"bash","id":"tc-1","arguments":{"command":"ls"}}]}}'
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","name":"read","id":"tc-2","arguments":{"path":"file.txt"}}]}}'
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"},{"type":"toolCall","id":"tc-complete","name":"complete","arguments":{"outcome":"Success","status":"success"}}],"usage":{"input":1,"output":1,"totalTokens":2,"cost":{"total":0}}}}'
+${emitBashToolCall("tc-1")}
+${emitMessageEnd({
+  role: "assistant",
+  content: [
+    {
+      type: "toolCall",
+      name: "read",
+      id: "tc-2",
+      arguments: {
+        path: "file.txt",
+      },
+    },
+  ],
+})}
+${emitDoneWithComplete()}
 ${emitAgentEnd()}
 exit 0
 `,
@@ -501,7 +567,7 @@ exit 0
   expect(hasReadTool).toBe(true);
 });
 
-test("empty agent_end messages do not emit synthetic hostOnUpdate", async () => {
+test("agent_end snapshot messages do not emit hostOnUpdate", async () => {
   const sentMessages: SendMessageArg[] = [];
   const partialUpdates: AgentToolResult<SubagentDetails>[] = [];
   const hostOnUpdate = (partial: AgentToolResult<SubagentDetails>) => {
@@ -510,7 +576,7 @@ test("empty agent_end messages do not emit synthetic hostOnUpdate", async () => 
   const { tool, cwd } = await setupTest({
     sendMessage: (msg) => sentMessages.push(msg),
     piScript: `#!/bin/sh
-${emitAgentEnd([])}
+${emitAgentEnd([makeAssistantMessage("from snapshot")])}
 exit 0
 `,
   });
@@ -532,8 +598,40 @@ test("hostOnUpdate deduplicates identical payloads via fingerprint", async () =>
   await installFakePi(
     binDir,
     `#!/bin/sh
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"first"}],"usage":{"input":1,"output":1,"totalTokens":2,"cost":{"total":0}}}}'
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"second"}],"usage":{"input":1,"output":1,"totalTokens":2,"cost":{"total":0}}}}'
+${emitMessageEnd({
+  role: "assistant",
+  content: [
+    {
+      type: "text",
+      text: "first",
+    },
+  ],
+  usage: {
+    input: 1,
+    output: 1,
+    totalTokens: 2,
+    cost: {
+      total: 0,
+    },
+  },
+})}
+${emitMessageEnd({
+  role: "assistant",
+  content: [
+    {
+      type: "text",
+      text: "second",
+    },
+  ],
+  usage: {
+    input: 1,
+    output: 1,
+    totalTokens: 2,
+    cost: {
+      total: 0,
+    },
+  },
+})}
 ${emitAgentEnd()}
 exit 0
 `,
@@ -700,7 +798,7 @@ test("later current snapshot repairs missed intermediate updates via wholesale r
     "bash: step 1",
     initialSnap,
   );
-  const terminalMessageLine = JSON.stringify({
+  const terminalMessageLine = serializeChildRecord({
     type: "message_end",
     message: {
       role: "toolResult",

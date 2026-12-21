@@ -1,20 +1,20 @@
+import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
 import { makeToolPreview } from "../output/normalize.js";
 import type { ToolActivity } from "../shared/types.js";
-import { firstValidOrdinal } from "../shared/usage-validation.js";
-
-function isPlainObjectRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
+import {
+  firstValidOrdinal,
+  isPlainRecord,
+} from "../shared/usage-validation.js";
 
 // Raw snapshot only; receivers validate it at ingest.
 export function extractUsageTreeFromDetails(details: unknown): unknown {
-  return isPlainObjectRecord(details) ? details["usageTree"] : undefined;
+  return isPlainRecord(details) ? details["usageTree"] : undefined;
 }
 
 export function extractUsageTreeFromToolResultMessage(
   message: unknown,
 ): unknown {
-  if (!isPlainObjectRecord(message)) return undefined;
+  if (!isPlainRecord(message)) return undefined;
   if (message["role"] !== "toolResult") return undefined;
   if (message["toolName"] !== "subagent") return undefined;
   return extractUsageTreeFromDetails(message["details"]);
@@ -22,12 +22,11 @@ export function extractUsageTreeFromToolResultMessage(
 
 function tryFirstResult(details: unknown): Record<string, unknown> | null {
   try {
-    if (typeof details !== "object" || details === null) return null;
-    const results = (details as Record<string, unknown>)["results"];
+    if (!isPlainRecord(details)) return null;
+    const results = details["results"];
     if (!Array.isArray(results) || results.length === 0) return null;
     const nested = results[0];
-    if (typeof nested !== "object" || nested === null) return null;
-    return nested as Record<string, unknown>;
+    return isPlainRecord(nested) ? nested : null;
   } catch {
     /* malformed details structure returns null to use fallback preview */
     return null;
@@ -41,7 +40,7 @@ function extractNestedOrdinal(
   const tree = extractUsageTreeFromDetails(details);
   return firstValidOrdinal(
     nestedRecord?.["ordinal"],
-    isPlainObjectRecord(tree) ? tree["ordinal"] : undefined,
+    isPlainRecord(tree) ? tree["ordinal"] : undefined,
   );
 }
 
@@ -92,33 +91,84 @@ function parseToolActivity(
   return activity;
 }
 
+export const TOOL_EXECUTION_UPDATE_EVENT = "tool_execution_update" as const;
+
+const KNOWN_TYPES = [
+  "message_end",
+  "agent_settled",
+  TOOL_EXECUTION_UPDATE_EVENT,
+] as const satisfies readonly AgentSessionEvent["type"][];
+
+type KnownEventType = (typeof KNOWN_TYPES)[number];
+
+const KNOWN_TYPE_SET: ReadonlySet<string> = new Set(KNOWN_TYPES);
+
+/**
+ * Selects each member of pi's session event union whose name matches `T`.
+ * `T` carries one name or a union of names.
+ */
+type AgentSessionEventOf<T extends AgentSessionEvent["type"]> = Extract<
+  AgentSessionEvent,
+  { type: T }
+>;
+
+/** Wire fields of consumed pi session events, selected from pi's union. */
+type WireChildKnownEvent = AgentSessionEventOf<KnownEventType>;
+
+type ToolExecutionUpdateEvent = AgentSessionEventOf<
+  typeof TOOL_EXECUTION_UPDATE_EVENT
+>;
+
+/** Parent-derived tool activity and usage fields layered over the wire event. */
 export type ChildKnownEvent =
-  | { type: "message_end"; message: unknown }
-  | { type: "tool_result_end"; message: unknown }
-  | { type: "agent_end"; messages?: unknown; stopReason?: string }
-  | { type: "agent_settled" }
-  | {
-      type: "tool_execution_update";
-      toolName: string;
-      partialResult: { content?: unknown; details?: unknown };
+  | Exclude<WireChildKnownEvent, { type: typeof TOOL_EXECUTION_UPDATE_EVENT }>
+  | (ToolExecutionUpdateEvent & {
       toolActivity: ToolActivity;
       usageTree?: unknown;
-    };
+    });
 
 export type ChildEventParseResult =
   | { kind: "known"; event: ChildKnownEvent }
   | { kind: "unknown"; event: unknown }
   | { kind: "invalid"; line: string };
 
-export const TOOL_EXECUTION_UPDATE_EVENT = "tool_execution_update" as const;
+function isKnownEventType(value: unknown): value is KnownEventType {
+  return typeof value === "string" && KNOWN_TYPE_SET.has(value);
+}
 
-const KNOWN_TYPES = new Set([
-  "message_end",
-  "tool_result_end",
-  "agent_end",
-  "agent_settled",
-  TOOL_EXECUTION_UPDATE_EVENT,
-]);
+/**
+ * Layers parent-derived tool activity and detail-derived usage over a wire
+ * `tool_execution_update`. The wire's own `usageTree` never survives—only the
+ * detail-derived one does, keeping untrusted fields out of the event.
+ */
+function parseToolExecutionUpdate(
+  record: Record<string, unknown>,
+): ChildEventParseResult {
+  if (
+    typeof record["toolName"] !== "string" ||
+    typeof record["partialResult"] !== "object" ||
+    record["partialResult"] === null
+  ) {
+    return { kind: "unknown", event: record };
+  }
+  const partialResult = record["partialResult"] as {
+    content?: unknown;
+    details?: unknown;
+  };
+  const toolName = record["toolName"];
+  const wire: Record<string, unknown> = { ...record };
+  delete wire["usageTree"];
+  const usageTree =
+    toolName === "subagent"
+      ? extractUsageTreeFromDetails(partialResult.details)
+      : undefined;
+  const parsedUpdate: ChildKnownEvent = {
+    ...(wire as unknown as ToolExecutionUpdateEvent),
+    toolActivity: parseToolActivity(toolName, partialResult),
+    ...(usageTree !== undefined ? { usageTree } : {}),
+  };
+  return { kind: "known", event: parsedUpdate };
+}
 
 export function parseChildEventLine(line: string): ChildEventParseResult {
   if (typeof line !== "string" || !line.trim())
@@ -131,38 +181,13 @@ export function parseChildEventLine(line: string): ChildEventParseResult {
     return { kind: "invalid", line };
   }
   if (
-    typeof event === "object" &&
-    event !== null &&
+    isPlainRecord(event) &&
     "type" in event &&
-    typeof (event as Record<string, unknown>)["type"] === "string" &&
-    KNOWN_TYPES.has((event as Record<string, unknown>)["type"] as string)
+    isKnownEventType(event["type"])
   ) {
-    const record = event as Record<string, unknown>;
+    const record = event;
     if (record["type"] === TOOL_EXECUTION_UPDATE_EVENT) {
-      if (
-        typeof record["toolName"] !== "string" ||
-        typeof record["partialResult"] !== "object" ||
-        record["partialResult"] === null
-      ) {
-        return { kind: "unknown", event };
-      }
-      const partialResult = record["partialResult"] as {
-        content?: unknown;
-        details?: unknown;
-      };
-      record["toolActivity"] = parseToolActivity(
-        record["toolName"] as string,
-        partialResult,
-      );
-      const usageTree =
-        record["toolName"] === "subagent"
-          ? extractUsageTreeFromDetails(partialResult.details)
-          : undefined;
-      if (usageTree !== undefined) {
-        record["usageTree"] = usageTree;
-      } else {
-        delete record["usageTree"];
-      }
+      return parseToolExecutionUpdate(record);
     }
     return { kind: "known", event: event as ChildKnownEvent };
   }

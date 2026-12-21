@@ -90,22 +90,16 @@ function sanitizeProgressObject(
   _includeDebugMessages: boolean,
 ): StreamingProgress | undefined {
   if (!progress) return undefined;
-  const {
-    activityText,
-    activeToolActivity,
-    lastToolPreview,
-    toolResultCompleted,
-    ...progBase
-  } = progress;
+  const { activityText, activeToolActivity, lastToolPreview, toolCalls } =
+    progress;
   return {
-    toolCalls: progBase.toolCalls.map((tc) => ({
+    toolCalls: toolCalls.map((tc) => ({
       id: tc.id,
       preview: tc.preview,
     })),
     ...(activityText !== undefined && { activityText }),
     ...(activeToolActivity !== undefined && { activeToolActivity }),
     ...(lastToolPreview !== undefined && { lastToolPreview }),
-    ...(toolResultCompleted !== undefined && { toolResultCompleted }),
   };
 }
 
@@ -196,13 +190,8 @@ export function patchProgressFromDetails(
   seenToolCallIds: Set<string>,
 ): void {
   const latestResult = getLatestResult(details);
-  const {
-    newToolCallIds,
-    lastToolPreview,
-    activityText,
-    activeToolActivity,
-    toolResultCompleted,
-  } = extractProgressFromDetails(details, seenToolCallIds);
+  const { newToolCallIds, lastToolPreview, activityText, activeToolActivity } =
+    extractProgressFromDetails(details, seenToolCallIds);
   const current = getProgressState(requestId);
   if (!current) return;
   const patch: Partial<SubagentProgressState> = {
@@ -218,21 +207,10 @@ export function patchProgressFromDetails(
   } else if (current.activeToolActivity) {
     nextActivity = current.activeToolActivity;
   }
-  if (toolResultCompleted && nextActivity?.child) {
-    const { child, ...rest } = nextActivity;
-    nextActivity = rest;
-  } else if (toolResultCompleted) {
-    nextActivity = undefined;
-  }
   patch["activeToolActivity"] = nextActivity;
   const renderedPreview = renderToolActivity(nextActivity);
   if (renderedPreview) {
     patch["lastToolPreview"] = renderedPreview;
-  } else if (toolResultCompleted && !nextActivity) {
-    patch["lastToolPreview"] = undefined;
-  }
-  if (toolResultCompleted) {
-    patch["toolResultCompleted"] = true;
   }
   if (latestResult?.usage) {
     patch["inputTokens"] = latestResult.usage.input;

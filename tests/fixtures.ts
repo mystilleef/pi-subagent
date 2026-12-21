@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import type { Api, Message, Model } from "@earendil-works/pi-ai";
 import type {
+  AgentSessionEvent,
   ExtensionAPI,
   ExtensionCommandContext,
   ExtensionContext,
@@ -229,10 +230,34 @@ export function shellQuote(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
+/** Event names a fake child may print, bound to pi's session event union. */
+type ChildRecordType = AgentSessionEvent["type"];
+
+/**
+ * Serializes one fake-child JSON stdout record. Its `type` must name a member
+ * of pi's `AgentSessionEvent` union, so a renamed or invented event fails
+ * `bun check`.
+ */
+export function serializeChildRecord<T extends { type: ChildRecordType }>(
+  record: T,
+): string {
+  return JSON.stringify(record);
+}
+
+/** Shell fragment that prints one typed fake-child JSON stdout record. */
+export function emitChildRecord<T extends { type: ChildRecordType }>(
+  record: T,
+): string {
+  return `printf '%s\\n' ${shellQuote(serializeChildRecord(record))}`;
+}
+
 export function makeSubagentToolUpdateLine(
   preview: string,
-  instanceName?: string,
-  toolName = "subagent",
+  {
+    instanceName,
+    toolName = "subagent",
+    toolCallId = "sub-update",
+  }: { instanceName?: string; toolName?: string; toolCallId?: string } = {},
 ): string {
   const result: Record<string, unknown> = {
     progress: {
@@ -243,8 +268,9 @@ export function makeSubagentToolUpdateLine(
     },
   };
   if (instanceName !== undefined) result["instanceName"] = instanceName;
-  return JSON.stringify({
+  return serializeChildRecord({
     type: "tool_execution_update",
+    toolCallId,
     toolName,
     partialResult: {
       content: [{ type: "text", text: preview }],
@@ -329,24 +355,34 @@ export function toolResultMessage(isError = false): Message {
  * Shell fragment that emits a `message_end` JSON event line from a message object.
  */
 export function emitMessageEnd(message: Record<string, unknown>): string {
-  return `printf '%s\\n' ${shellQuote(JSON.stringify({ type: "message_end", message }))}`;
+  return emitChildRecord({ type: "message_end", message });
 }
 
-/**
- * Shell fragment that emits an `agent_end` JSON event line with the given messages.
- */
 /** Emits `agent_end`; omitting `messages` emits the bare event. */
 export function emitAgentEnd(messages?: Record<string, unknown>[]): string {
-  const event =
+  return emitChildRecord(
     messages === undefined
       ? { type: "agent_end" }
-      : { type: "agent_end", messages };
-  return `printf '%s\\n' ${shellQuote(JSON.stringify(event))}`;
+      : { type: "agent_end", messages },
+  );
 }
 
 /** Emits `agent_settled`: pi will not retry, compact, or continue the run. */
 export function emitAgentSettled(): string {
-  return `printf '%s\\n' ${shellQuote(JSON.stringify({ type: "agent_settled", aborted: false }))}`;
+  return emitChildRecord({ type: "agent_settled", aborted: false });
+}
+
+/**
+ * Shell fragment that emits a `message_end` carrying one `bash` tool call
+ * (`ls`) with the given call id, driving tool activity projection.
+ */
+export function emitBashToolCall(id: string): string {
+  return emitMessageEnd({
+    role: "assistant",
+    content: [
+      { type: "toolCall", name: "bash", id, arguments: { command: "ls" } },
+    ],
+  });
 }
 
 export type SendMessageArg = Parameters<ExtensionAPI["sendMessage"]>[0];

@@ -20,7 +20,6 @@ import type {
   SingleResult,
   SubagentDetails,
   SubagentToolResult,
-  ToolActivity,
   UsageInstanceNode,
 } from "../src/shared/types.js";
 import { makeSingleResult } from "./fixtures.js";
@@ -939,113 +938,6 @@ test("activeToolActivity preserves immutability across updates", () => {
   expect(activity1).not.toBe(activity2);
 });
 
-test("activeToolActivity preserves parent on nested tool_result_end completion", () => {
-  createProgressState("req-1", "agent-a", "task a", "able-falcon");
-  patchProgressState("req-1", {
-    activeToolActivity: {
-      toolName: "subagent",
-      inputSummary: "subagent: build",
-      instanceName: "able-falcon",
-      child: {
-        toolName: "bash",
-        inputSummary: "bash: scan src",
-      },
-    },
-    lastToolPreview: "subagent: build able-falcon - bash: scan src",
-    toolCount: 1,
-  });
-  const details = makeDetails([]);
-  const firstResult = details.results[0];
-  if (!firstResult) throw new Error("missing result");
-  firstResult.progress = {
-    toolCalls: [],
-    activeToolActivity: {
-      toolName: "subagent",
-      inputSummary: "subagent: build",
-      instanceName: "able-falcon",
-      child: {
-        toolName: "bash",
-        inputSummary: "bash: scan src",
-      },
-    },
-    toolResultCompleted: true,
-  };
-  const seen = new Set<string>();
-  patchProgressFromDetails("req-1", details, seen);
-  const state = getProgressState("req-1");
-  expect(state?.activeToolActivity).toEqual({
-    toolName: "subagent",
-    inputSummary: "subagent: build",
-    instanceName: "able-falcon",
-  });
-  expect(state?.lastToolPreview).toBe("subagent: build able-falcon");
-  expect(state?.toolResultCompleted).toBe(true);
-});
-
-test("activeToolActivity clears activity and preview when leaf completes with no parent", () => {
-  createProgressState("req-1", "agent-a", "task a");
-  patchProgressState("req-1", {
-    activeToolActivity: { toolName: "bash", inputSummary: "bash: single" },
-    lastToolPreview: "bash: single",
-    toolCount: 1,
-  });
-  const details = makeDetails([]);
-  const firstResult = details.results[0];
-  if (!firstResult) throw new Error("missing result");
-  firstResult.progress = {
-    toolCalls: [],
-    activeToolActivity: { toolName: "bash", inputSummary: "bash: single" },
-    toolResultCompleted: true,
-  };
-  const seen = new Set<string>();
-  patchProgressFromDetails("req-1", details, seen);
-  const state = getProgressState("req-1");
-  expect(state?.activeToolActivity).toBeUndefined();
-  expect(state?.lastToolPreview).toBeUndefined();
-  expect(state?.toolResultCompleted).toBe(true);
-});
-
-test("activeToolActivity tool_result_end does not mutate stored activity tree", () => {
-  createProgressState("req-1", "agent-a", "task a");
-  const storedActivity: ToolActivity = {
-    toolName: "subagent",
-    inputSummary: "subagent: build",
-    child: {
-      toolName: "bash",
-      inputSummary: "bash: ls",
-    },
-  };
-  patchProgressState("req-1", {
-    activeToolActivity: storedActivity,
-    lastToolPreview: "subagent: build - bash: ls",
-    toolCount: 1,
-  });
-  const details = makeDetails([]);
-  const firstResult = details.results[0];
-  if (!firstResult) throw new Error("missing result");
-  firstResult.progress = {
-    toolCalls: [],
-    activeToolActivity: {
-      toolName: "subagent",
-      inputSummary: "subagent: build",
-      child: {
-        toolName: "bash",
-        inputSummary: "bash: ls",
-      },
-    },
-    toolResultCompleted: true,
-  };
-  const seen = new Set<string>();
-  patchProgressFromDetails("req-1", details, seen);
-  // Original stored tree is not mutated
-  expect(storedActivity.child).toBeDefined();
-  const state = getProgressState("req-1");
-  expect(state?.activeToolActivity).toEqual({
-    toolName: "subagent",
-    inputSummary: "subagent: build",
-  });
-});
-
 test.each([
   {
     name: "nested-only activity batch preserves token accounting",
@@ -1126,20 +1018,6 @@ test.each([
   expect(state?.contextWindowTokens).toBe(row.expectedContextWindowTokens);
 });
 
-test("patchProgressFromDetails extracts and propagates toolResultCompleted", () => {
-  createProgressState("req-1", "agent-a", "task a");
-  const details = makeDetails([]);
-  const firstResult = details.results[0];
-  if (!firstResult) throw new Error("missing result");
-  firstResult.progress = {
-    toolCalls: [],
-    toolResultCompleted: true,
-  };
-  const seen = new Set<string>();
-  patchProgressFromDetails("req-1", details, seen);
-  expect(getProgressState("req-1")?.toolResultCompleted).toBe(true);
-});
-
 test("activeToolActivity preserved on progress update with no tool calls or activity", () => {
   createProgressState("req-1", "agent-a", "task a");
   patchProgressState("req-1", {
@@ -1205,62 +1083,7 @@ test("depth-3 activity tree composition through child progress details", () => {
   );
 });
 
-test("depth-3 activity tree strips leaf child on tool_result_end", () => {
-  createProgressState("req-1", "parent-agent", "parent task");
-  patchProgressState("req-1", {
-    activeToolActivity: {
-      toolName: "subagent",
-      inputSummary: "subagent: build",
-      instanceName: "swift-harbor",
-      child: {
-        toolName: "subagent",
-        inputSummary: "subagent: review",
-        instanceName: "sharp-finch",
-        child: {
-          toolName: "bash",
-          inputSummary: "bash: make build",
-        },
-      },
-    },
-    lastToolPreview:
-      "subagent: build swift-harbor - subagent: review sharp-finch - bash: make build",
-    toolCount: 2,
-  });
-  const details = makeDetails([]);
-  const firstResult = details.results[0];
-  if (!firstResult) throw new Error("missing result");
-  firstResult.progress = {
-    toolCalls: [],
-    activeToolActivity: {
-      toolName: "subagent",
-      inputSummary: "subagent: build",
-      instanceName: "swift-harbor",
-      child: {
-        toolName: "subagent",
-        inputSummary: "subagent: review",
-        instanceName: "sharp-finch",
-        child: {
-          toolName: "bash",
-          inputSummary: "bash: make build",
-        },
-      },
-    },
-    toolResultCompleted: true,
-  };
-  const seen = new Set<string>();
-  patchProgressFromDetails("req-1", details, seen);
-  const state = getProgressState("req-1");
-  // toolResultCompleted strips the immediate child (entire subtree)
-  expect(state?.activeToolActivity).toEqual({
-    toolName: "subagent",
-    inputSummary: "subagent: build",
-    instanceName: "swift-harbor",
-  });
-  expect(state?.lastToolPreview).toBe("subagent: build swift-harbor");
-  expect(state?.toolResultCompleted).toBe(true);
-});
-
-test("back-to-back nested completion preserves accumulated tokens through child strip transition", () => {
+test("back-to-back nested updates preserve accumulated tokens through a fresh tool call", () => {
   createProgressState("req-1", "parent-agent", "parent task");
   patchProgressState("req-1", {
     activeToolActivity: {
@@ -1294,7 +1117,6 @@ test("back-to-back nested completion preserves accumulated tokens through child 
         inputSummary: "bash: make build",
       },
     },
-    toolResultCompleted: true,
   };
   r1.usage = {
     ...r1.usage,
@@ -1310,8 +1132,14 @@ test("back-to-back nested completion preserves accumulated tokens through child 
     toolName: "subagent",
     inputSummary: "subagent: build",
     instanceName: "swift-harbor",
+    child: {
+      toolName: "bash",
+      inputSummary: "bash: make build",
+    },
   });
-  expect(state1?.lastToolPreview).toBe("subagent: build swift-harbor");
+  expect(state1?.lastToolPreview).toBe(
+    "subagent: build swift-harbor - bash: make build",
+  );
   expect(state1?.inputTokens).toBe(999);
   expect(state1?.outputTokens).toBe(888);
   expect(state1?.contextTokens).toBe(777);
@@ -1320,7 +1148,7 @@ test("back-to-back nested completion preserves accumulated tokens through child 
   const r2 = d2.results[0];
   if (!r2) throw new Error("missing result");
   r2.progress = {
-    toolCalls: [{ id: "tc-post-strip", preview: "bash: echo done" }],
+    toolCalls: [{ id: "tc-post-update", preview: "bash: echo done" }],
     activityText: "bash: echo done",
     lastToolPreview: "bash: echo done",
   };
@@ -1533,49 +1361,6 @@ test("nested activity details update parent and append child in activity tree", 
   expect(state?.outputTokens).toBe(888);
   expect(state?.contextTokens).toBe(777);
   expect(state?.contextWindowTokens).toBe(1000);
-});
-
-test("depth-2 parent activity remains visible after child tool_result_end", () => {
-  createProgressState("req-1", "parent-agent", "parent task");
-  patchProgressState("req-1", {
-    activeToolActivity: {
-      toolName: "subagent",
-      inputSummary: "subagent: build",
-      instanceName: "swift-harbor",
-      child: {
-        toolName: "bash",
-        inputSummary: "bash: make build",
-      },
-    },
-    lastToolPreview: "subagent: build swift-harbor - bash: make build",
-    toolCount: 2,
-  });
-  const details = makeDetails([]);
-  const firstResult = details.results[0];
-  if (!firstResult) throw new Error("missing result");
-  firstResult.progress = {
-    toolCalls: [],
-    activeToolActivity: {
-      toolName: "subagent",
-      inputSummary: "subagent: build",
-      instanceName: "swift-harbor",
-      child: {
-        toolName: "bash",
-        inputSummary: "bash: make build",
-      },
-    },
-    toolResultCompleted: true,
-  };
-  const seen = new Set<string>();
-  patchProgressFromDetails("req-1", details, seen);
-  const state = getProgressState("req-1");
-  expect(state?.activeToolActivity).toEqual({
-    toolName: "subagent",
-    inputSummary: "subagent: build",
-    instanceName: "swift-harbor",
-  });
-  expect(state?.lastToolPreview).toBe("subagent: build swift-harbor");
-  expect(state?.toolResultCompleted).toBe(true);
 });
 
 test("patchProgressFromDetails copies latestResult.model to modelDisplay", () => {

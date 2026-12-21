@@ -45,66 +45,37 @@ function deriveStreamingProgress(messages: Message[]): StreamingProgress {
   };
 }
 
-/**
- * Merge incoming tool activity with existing progress activity.
- * When tool names match, prefer richer inputSummary from incoming.
- * Otherwise, replace entirely with incoming activity.
- */
-function mergeToolActivity(
-  existing: ToolActivity | undefined,
-  incoming: ToolActivity,
-): ToolActivity {
-  if (existing && existing.toolName === incoming.toolName) {
-    const incomingSummary = incoming.inputSummary;
-    const preferIncoming =
-      incomingSummary && incomingSummary !== incoming.toolName;
-    return {
-      ...existing,
-      inputSummary: preferIncoming ? incomingSummary : existing.inputSummary,
-      instanceName: incoming.instanceName ?? existing.instanceName,
-      ordinal: incoming.ordinal ?? existing.ordinal,
-      child: incoming.child
-        ? mergeToolActivity(existing.child, incoming.child)
-        : existing.child,
-    };
-  }
-  return incoming;
+/** Activity parsed from one tool update, tied to the call it reports on. */
+interface ToolCallUpdate {
+  toolCallId: string;
+  toolActivity: ToolActivity;
 }
 
 /**
- * Apply tool activity and result completion updates to progress state.
- * Handles merging of child events with parent activity tree.
+ * Show the updated call as the active one. Many updates name just the tool, so
+ * the call's own preview fills in. The id finds that call, since parallel calls
+ * interleave their updates; the last match wins because some providers reuse
+ * ids across turns.
  */
-function applyActivityUpdates(
+function applyToolCallUpdate(
   progress: StreamingProgress,
-  options: { toolActivity?: ToolActivity; toolResultCompleted?: boolean },
-  previousActivity?: ToolActivity,
+  { toolCallId, toolActivity }: ToolCallUpdate,
 ): void {
-  if (options.toolResultCompleted && previousActivity) {
-    progress.activeToolActivity = previousActivity;
-    const renderedText = renderToolActivity(previousActivity);
-    if (renderedText !== undefined) progress.activityText = renderedText;
-    else delete progress.activityText;
-  }
-  if (options.toolActivity) {
-    progress.activeToolActivity = mergeToolActivity(
-      progress.activeToolActivity,
-      options.toolActivity,
-    );
-    const renderedActivity = renderToolActivity(progress.activeToolActivity);
-    if (renderedActivity !== undefined)
-      progress.activityText = renderedActivity;
-    else delete progress.activityText;
-  }
-  if (options.toolResultCompleted) {
-    progress.toolResultCompleted = true;
-  }
+  const { toolName, inputSummary } = toolActivity;
+  const callPreview = progress.toolCalls.findLast(
+    (call) => call.id === toolCallId,
+  )?.preview;
+  const hasOwnSummary = inputSummary && inputSummary !== toolName;
+  progress.activeToolActivity = {
+    ...toolActivity,
+    inputSummary: hasOwnSummary ? inputSummary : (callPreview ?? inputSummary),
+  };
+  const renderedActivity = renderToolActivity(progress.activeToolActivity);
+  if (renderedActivity !== undefined) progress.activityText = renderedActivity;
+  else delete progress.activityText;
 }
 
-export type EmitUpdateFn = (options?: {
-  toolActivity?: ToolActivity;
-  toolResultCompleted?: boolean;
-}) => void;
+export type EmitUpdateFn = (update?: ToolCallUpdate) => void;
 
 export function makeEmitUpdate(
   result: RuntimeResult,
@@ -114,19 +85,13 @@ export function makeEmitUpdate(
     options?: { includeMessages?: boolean; recentMessages?: Message[] },
   ) => SubagentDetails,
 ): EmitUpdateFn {
-  return (options) => {
+  return (update) => {
     const msgs = result.messages;
     const anchorIdx = findRecentMessagesAnchor(msgs);
     const recentMessages =
       anchorIdx >= 0 ? msgs.slice(anchorIdx) : msgs.slice(-5);
     const progress = deriveStreamingProgress(msgs);
-    if (options) {
-      applyActivityUpdates(
-        progress,
-        options,
-        result.progress?.activeToolActivity,
-      );
-    }
+    if (update) applyToolCallUpdate(progress, update);
     result.progress = progress;
     onUpdate?.({
       content: [

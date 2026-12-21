@@ -42,6 +42,7 @@ import {
 import type { SingleResult, SubagentDetails } from "../src/shared/types.js";
 import {
   emitAgentEnd,
+  emitAgentSettled,
   emitMessageEnd,
   HANG_AGENT_MD,
   hangAgent,
@@ -62,6 +63,8 @@ export {
   denyFsAccess,
   emitAgentEnd,
   emitAgentSettled,
+  emitBashToolCall,
+  emitChildRecord,
   emitMessageEnd,
   type FakeTheme,
   type FixtureHooks,
@@ -81,6 +84,7 @@ export {
   registryFixture,
   requestIdOf,
   type SendMessageArg,
+  serializeChildRecord,
   setupFixtureHooks,
   shellQuote,
   toolResultMessage,
@@ -427,8 +431,8 @@ sleep 10 &
 wait $!
 `;
 
-const FAKE_PI_DONE_LINE = `printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"},{"type":"toolCall","id":"tc-complete","name":"complete","arguments":{"outcome":"Success","status":"success"}}],"api":"fake","provider":"fake","model":"fake","usage":{"input":1,"output":1,"cacheRead":0,"cacheWrite":0,"totalTokens":2,"cost":{"total":0}},"stopReason":"stop","timestamp":0}}'`;
-const FAKE_PI_AGENT_END_LINE = `printf '%s\n' '{"type":"agent_end","messages":[]}'`;
+const FAKE_PI_DONE_LINE = emitDoneWithComplete();
+const FAKE_PI_AGENT_END_LINE = emitAgentEnd([]);
 
 export async function setupFakePi(): Promise<{
   agentDir: string;
@@ -448,7 +452,7 @@ export async function setupFakePi(): Promise<{
 ${FAKE_PI_DONE_LINE}
 ${FAKE_PI_AGENT_END_LINE}
 case "$*" in
-  *agent-end-no-exit*) sleep 10 ;;
+  *agent-end-no-exit*) ${emitAgentSettled()}; sleep 10 ;;
 esac
 exit 0
 `,
@@ -513,6 +517,7 @@ export function createAgentEndTimeoutScenarioRunner(): () => Promise<AgentEndTim
 trap 'exit 0' TERM
 ${FAKE_PI_DONE_LINE}
 ${FAKE_PI_AGENT_END_LINE}
+${emitAgentSettled()}
 sleep 10 &
 wait $!
 `,

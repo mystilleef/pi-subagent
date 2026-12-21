@@ -80,22 +80,6 @@ export function addMessageToResult(result: RuntimeResult, msg: Message): void {
   }
 }
 
-export function rebuildResultFromMessages(
-  result: RuntimeResult,
-  messages: Message[],
-): void {
-  const { model } = result;
-  result.messages = [];
-  result.finalOutput = "";
-  result.usage = { ...EMPTY_USAGE };
-  result.model = model;
-  delete result.errorMessage;
-  delete result.stopReason;
-  for (const msg of messages) {
-    addMessageToResult(result, msg);
-  }
-}
-
 export function createErrorResult(
   agent: string,
   source: "user" | "project" | "unknown",

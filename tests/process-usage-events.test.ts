@@ -1,12 +1,23 @@
 import { describe, expect, spyOn, test } from "bun:test";
+import type { ChildProcess } from "node:child_process";
+import { EventEmitter, once } from "node:events";
+import { PassThrough } from "node:stream";
+import {
+  type SubagentState,
+  setupChildProcess,
+} from "../src/child/event-stream.js";
 import { runSingleAgent } from "../src/child/process.js";
+import { getSubagentRuntimeLimits } from "../src/shared/limits.js";
 import type { SingleResult } from "../src/shared/types.js";
 import {
   emitAgentEnd,
+  emitChildRecord,
   emitMessageEnd,
   hangAgent,
   makeAssistantMessage,
+  makeRuntimeResult,
   makeSubagentDetails,
+  serializeChildRecord,
   setupHooks,
   setupTest,
 } from "./helpers.js";
@@ -73,8 +84,33 @@ describe("usage accumulation via runSingleAgent", () => {
 
   test("assistant messages increment turns and aggregate usage fields", async () => {
     const piScript = `#!/bin/sh
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"first"}],"api":"fake","provider":"fake","model":"fake-model","usage":{"input":10,"output":5,"cacheRead":3,"cacheWrite":2,"totalTokens":15,"cost":{"total":0.5}},"stopReason":"stop","timestamp":0}}'
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"second"}],"api":"fake","provider":"fake","model":"fake-model-2","usage":{"input":20,"output":10,"cacheRead":7,"cacheWrite":4,"totalTokens":30,"cost":{"total":1.0}},"stopReason":"length","timestamp":0}}'
+${emitMessageEnd(
+  makeAssistantMessage("first", {
+    model: "fake-model",
+    usage: {
+      input: 10,
+      output: 5,
+      cacheRead: 3,
+      cacheWrite: 2,
+      totalTokens: 15,
+      cost: { total: 0.5 },
+    },
+  }),
+)}
+${emitMessageEnd(
+  makeAssistantMessage("second", {
+    model: "fake-model-2",
+    usage: {
+      input: 20,
+      output: 10,
+      cacheRead: 7,
+      cacheWrite: 4,
+      totalTokens: 30,
+      cost: { total: 1.0 },
+    },
+    stopReason: "length",
+  }),
+)}
 ${emitAgentEnd([])}
 exit 0
 `;
@@ -93,7 +129,7 @@ exit 0
 
   test("messages without usage keep defaults and increment turns", async () => {
     const piScript = `#!/bin/sh
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"no usage"}],"api":"fake","provider":"fake","model":"fake","timestamp":0}}'
+${emitMessageEnd({ role: "assistant", content: [{ type: "text", text: "no usage" }], api: "fake", provider: "fake", model: "fake", timestamp: 0 })}
 ${emitAgentEnd([])}
 exit 0
 `;
@@ -113,7 +149,22 @@ exit 0
     {
       name: "non-assistant messages do not affect usage",
       piScript: `#!/bin/sh
-printf '%s\n' '{"type":"message_end","message":{"role":"toolResult","content":[{"type":"text","text":"tool result"}],"api":"fake","provider":"fake","model":"fake","usage":{"input":5,"output":5,"cacheRead":0,"cacheWrite":0,"totalTokens":10,"cost":{"total":0.1}},"timestamp":0}}'
+${emitMessageEnd({
+  role: "toolResult",
+  content: [{ type: "text", text: "tool result" }],
+  api: "fake",
+  provider: "fake",
+  model: "fake",
+  usage: {
+    input: 5,
+    output: 5,
+    cacheRead: 0,
+    cacheWrite: 0,
+    totalTokens: 10,
+    cost: { total: 0.1 },
+  },
+  timestamp: 0,
+})}
 ${emitAgentEnd([])}
 exit 0
 `,
@@ -128,9 +179,9 @@ exit 0
     {
       name: "multiple assistant messages accumulate cache and cost correctly",
       piScript: `#!/bin/sh
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"first"}],"api":"fake","provider":"fake","model":"fake","usage":{"input":100,"output":50,"cacheRead":10,"cacheWrite":5,"totalTokens":150,"cost":{"total":2.5}},"stopReason":"stop","timestamp":0}}'
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"second"}],"api":"fake","provider":"fake","model":"fake","usage":{"input":200,"output":100,"cacheRead":20,"cacheWrite":10,"totalTokens":300,"cost":{"total":5.0}},"stopReason":"stop","timestamp":0}}'
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"third"}],"api":"fake","provider":"fake","model":"fake","usage":{"input":50,"output":25,"cacheRead":5,"cacheWrite":2,"totalTokens":75,"cost":{"total":1.25}},"stopReason":"stop","timestamp":0}}'
+${emitMessageEnd(makeAssistantMessage("first", { usage: { input: 100, output: 50, cacheRead: 10, cacheWrite: 5, totalTokens: 150, cost: { total: 2.5 } } }))}
+${emitMessageEnd(makeAssistantMessage("second", { usage: { input: 200, output: 100, cacheRead: 20, cacheWrite: 10, totalTokens: 300, cost: { total: 5.0 } } }))}
+${emitMessageEnd(makeAssistantMessage("third", { usage: { input: 50, output: 25, cacheRead: 5, cacheWrite: 2, totalTokens: 75, cost: { total: 1.25 } } }))}
 ${emitAgentEnd([])}
 exit 0
 `,
@@ -157,7 +208,7 @@ exit 0
 
   test("missing cost keeps cost at zero", async () => {
     const piScript = `#!/bin/sh
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"no cost"}],"api":"fake","provider":"fake","model":"fake","usage":{"input":1,"output":2,"cacheRead":0,"cacheWrite":0,"totalTokens":3},"stopReason":"stop","timestamp":0}}'
+${emitMessageEnd({ role: "assistant", content: [{ type: "text", text: "no cost" }], api: "fake", provider: "fake", model: "fake", usage: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0, totalTokens: 3 }, stopReason: "stop", timestamp: 0 })}
 ${emitAgentEnd([])}
 exit 0
 `;
@@ -171,7 +222,7 @@ exit 0
 
   test("missing totalTokens keeps contextTokens at zero", async () => {
     const piScript = `#!/bin/sh
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"no totalTokens"}],"api":"fake","provider":"fake","model":"fake","usage":{"input":1,"output":2,"cacheRead":0,"cacheWrite":0},"stopReason":"stop","timestamp":0}}'
+${emitMessageEnd({ role: "assistant", content: [{ type: "text", text: "no totalTokens" }], api: "fake", provider: "fake", model: "fake", usage: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 }, stopReason: "stop", timestamp: 0 })}
 ${emitAgentEnd([])}
 exit 0
 `;
@@ -182,7 +233,7 @@ exit 0
 
   test("contextWindowTokens omitted when model not found", async () => {
     const piScript = `#!/bin/sh
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"no context window"}],"api":"fake","provider":"fake","model":"nonexistent","usage":{"input":1,"output":2,"cacheRead":0,"cacheWrite":0,"totalTokens":3,"cost":{"total":0}},"stopReason":"stop","timestamp":0}}'
+${emitMessageEnd({ role: "assistant", content: [{ type: "text", text: "no context window" }], api: "fake", provider: "fake", model: "nonexistent", usage: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0, totalTokens: 3, cost: { total: 0 } }, stopReason: "stop", timestamp: 0 })}
 ${emitAgentEnd([])}
 exit 0
 `;
@@ -193,8 +244,8 @@ exit 0
 
   test("model and stopReason set from last assistant message", async () => {
     const piScript = `#!/bin/sh
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"first"}],"api":"fake","provider":"fake","model":"model-a","usage":{"input":1,"output":1,"cacheRead":0,"cacheWrite":0,"totalTokens":2,"cost":{"total":0}},"stopReason":"stop","timestamp":0}}'
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"second"}],"api":"fake","provider":"fake","model":"model-b","usage":{"input":1,"output":1,"cacheRead":0,"cacheWrite":0,"totalTokens":2,"cost":{"total":0}},"stopReason":"length","timestamp":0}}'
+${emitMessageEnd(makeAssistantMessage("first", { model: "model-a", usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { total: 0 } } }))}
+${emitMessageEnd(makeAssistantMessage("second", { model: "model-b", usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { total: 0 } }, stopReason: "length" }))}
 ${emitAgentEnd([])}
 exit 0
 `;
@@ -206,7 +257,7 @@ exit 0
 
   test("contextWindowTokens set from valid model provider and model", async () => {
     const piScript = `#!/bin/sh
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"}],"api":"fake","provider":"openai","model":"gpt-4.1","usage":{"input":1,"output":1,"cacheRead":0,"cacheWrite":0,"totalTokens":2,"cost":{"total":0}},"stopReason":"stop","timestamp":0}}'
+${emitMessageEnd({ role: "assistant", content: [{ type: "text", text: "done" }], api: "fake", provider: "openai", model: "gpt-4.1", usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { total: 0 } }, stopReason: "stop", timestamp: 0 })}
 ${emitAgentEnd([])}
 exit 0
 `;
@@ -214,33 +265,31 @@ exit 0
     expect(result.exitCode).toBe(0);
     expect(result.usage.contextWindowTokens).toBe(1_047_576);
   });
-});
 
-test("tool_result_end event sets toolResultCompleted flag", async () => {
-  const piScript = `#!/bin/sh
-printf '%s\n' '{"type":"tool_result_end","message":{"role":"toolResult","content":[{"type":"text","text":"tool output"}],"api":"fake","provider":"fake","model":"fake","timestamp":0}}'
+  test("tool-result message_end delivers the tool result message", async () => {
+    const message = {
+      role: "toolResult" as const,
+      toolCallId: "tc-1",
+      toolName: "bash",
+      content: [{ type: "text" as const, text: "tool output" }],
+      isError: false,
+      timestamp: 0,
+    };
+    const piScript = `#!/bin/sh
+${emitMessageEnd(message)}
 ${emitAgentEnd([])}
 exit 0
 `;
-  const { cwd } = await setupTest({ piScript });
-  const { result } = await runSingleAgent(
-    cwd,
-    [hangAgent],
-    "hang",
-    "task",
-    undefined,
-    undefined,
-    makeSubagentDetails,
-    undefined,
-    "off",
-  );
-  expect(result.exitCode).toBe(0);
-  expect(result.progress?.toolResultCompleted).toBe(true);
+    const result = await runUsageTest(piScript);
+    expect(result.exitCode).toBe(0);
+    expect(result.messages).toContainEqual(message);
+    expect(result.usage.turns).toBe(0);
+  });
 });
 
 test("tool_execution_update event updates activity text", async () => {
   const piScript = `#!/bin/sh
-printf '%s\n' '{"type":"tool_execution_update","toolName":"bash","partialResult":{"content":[],"details":{}}}'
+${emitChildRecord({ type: "tool_execution_update", toolName: "bash", partialResult: { content: [], details: {} } })}
 ${emitAgentEnd([])}
 exit 0
 `;
@@ -358,8 +407,18 @@ test("throwing onChildUsageTree callbacks never disrupt child event handling", a
   const received: unknown[] = [];
   const { cwd } = await setupTest({
     piScript: `#!/bin/sh
-printf '%s\\n' '{"type":"tool_execution_update","toolName":"subagent","partialResult":{"content":[{"type":"text","text":"nested"}],"details":{"results":[],"usageTree":{"id":"nested-child","agent":"worker"}}}}'
-printf '%s\\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"}]}}'
+${emitChildRecord({
+  type: "tool_execution_update",
+  toolName: "subagent",
+  partialResult: {
+    content: [{ type: "text", text: "nested" }],
+    details: {
+      results: [],
+      usageTree: { id: "nested-child", agent: "worker" },
+    },
+  },
+})}
+${emitMessageEnd({ role: "assistant", content: [{ type: "text", text: "done" }] })}
 ${emitAgentEnd([])}
 exit 0
 `,
@@ -385,4 +444,148 @@ exit 0
   expect(result.exitCode).toBe(0);
   expect(result.finalOutput).toBe("done");
   expect(received).toEqual([sampleTree]);
+});
+
+describe("stdout record framing", () => {
+  function makeFramedChild(options?: { debug?: boolean }) {
+    const stdout = new PassThrough();
+    const stderr = new PassThrough();
+    const state: SubagentState = {
+      result: makeRuntimeResult(),
+      runtimeLimits: getSubagentRuntimeLimits({}),
+      wasAborted: false,
+    };
+    let updates = 0;
+    setupChildProcess(
+      Object.assign(new EventEmitter(), {
+        stdout,
+        stderr,
+      }) as unknown as ChildProcess,
+      state,
+      () => {
+        updates += 1;
+      },
+      async () => {},
+      options?.debug ?? false,
+    );
+    return {
+      state,
+      updateCount: () => updates,
+      write: (chunk: string | Buffer) => {
+        stdout.write(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      },
+      end: async () => {
+        const ended = once(stdout, "end");
+        stdout.end();
+        await ended;
+      },
+    };
+  }
+
+  test("preserves a UTF-8 character split across reads", () => {
+    const framed = makeFramedChild();
+    const text = "héllo 😀 日本語";
+    const record = serializeChildRecord({
+      type: "message_end",
+      message: makeAssistantMessage(text),
+    });
+    const bytes = Buffer.from(`${record}\n`, "utf8");
+    const emojiStart = bytes.indexOf(Buffer.from("😀", "utf8"));
+    expect(emojiStart).toBeGreaterThan(0);
+    framed.write(bytes.subarray(0, emojiStart + 2));
+    framed.write(bytes.subarray(emojiStart + 2));
+    expect(framed.state.result.messages).toHaveLength(1);
+    expect(framed.state.result.finalOutput).toBe(text);
+    expect(framed.updateCount()).toBe(1);
+  });
+
+  test("preserves U+2028 and U+2029 inside one record", () => {
+    const framed = makeFramedChild();
+    const text = "line one\u2028line two\u2029line three";
+    const record = serializeChildRecord({
+      type: "message_end",
+      message: makeAssistantMessage(text),
+    });
+    expect(record).toContain("\u2028");
+    expect(record).toContain("\u2029");
+    framed.write(`${record}\n`);
+    expect(framed.state.result.messages).toHaveLength(1);
+    expect(framed.state.result.finalOutput).toBe(text);
+    expect(framed.updateCount()).toBe(1);
+  });
+
+  test("joins a CRLF terminator split across reads", () => {
+    const framed = makeFramedChild();
+    const first = serializeChildRecord({
+      type: "message_end",
+      message: makeAssistantMessage("first"),
+    });
+    const second = serializeChildRecord({
+      type: "message_end",
+      message: makeAssistantMessage("second"),
+    });
+    framed.write(`${first}\r`);
+    framed.write(`\n${second}\r\n`);
+    expect(framed.state.result.messages).toHaveLength(2);
+    expect(framed.state.result.finalOutput).toBe("second");
+    expect(framed.updateCount()).toBe(2);
+  });
+
+  test("does not split a record at a lone CR", () => {
+    const framed = makeFramedChild();
+    const record = serializeChildRecord({
+      type: "message_end",
+      message: makeAssistantMessage("lone CR"),
+    }).replace(",", ",\r");
+    const firstCr = record.indexOf("\r");
+    expect(firstCr).toBeGreaterThan(0);
+    framed.write(record.slice(0, firstCr + 1));
+    framed.write(record.slice(firstCr + 1));
+    framed.write("\n");
+    expect(framed.state.result.messages).toHaveLength(1);
+    expect(framed.state.result.finalOutput).toBe("lone CR");
+    expect(framed.updateCount()).toBe(1);
+  });
+
+  test("skips malformed input before a valid record and keeps diagnostics", () => {
+    const written: string[] = [];
+    const stderrWrite = process.stderr.write;
+    process.stderr.write = ((chunk: string | Uint8Array) => {
+      written.push(String(chunk));
+      return true;
+    }) as typeof process.stderr.write;
+    try {
+      const framed = makeFramedChild({ debug: true });
+      const valid = serializeChildRecord({
+        type: "message_end",
+        message: makeAssistantMessage("recovered"),
+      });
+      framed.write("not valid json\r");
+      framed.write(`\n${valid}\n`);
+      expect(framed.state.result.messages).toHaveLength(1);
+      expect(framed.state.result.finalOutput).toBe("recovered");
+      expect(framed.updateCount()).toBe(1);
+      expect(written.join("")).toBe(
+        "[pi-subagent:unknown-event] malformed: not valid json\n",
+      );
+    } finally {
+      process.stderr.write = stderrWrite;
+    }
+  });
+
+  test("processes a final unterminated record once on stdout end", async () => {
+    const framed = makeFramedChild();
+    const text = "unterminated final record";
+    const record = serializeChildRecord({
+      type: "message_end",
+      message: makeAssistantMessage(text),
+    });
+    framed.write(record);
+    expect(framed.state.result.messages).toHaveLength(0);
+    expect(framed.updateCount()).toBe(0);
+    await framed.end();
+    expect(framed.state.result.messages).toHaveLength(1);
+    expect(framed.state.result.finalOutput).toBe(text);
+    expect(framed.updateCount()).toBe(1);
+  });
 });

@@ -4,7 +4,6 @@ import type { RuntimeResult } from "../src/child/result-builder.js";
 import {
   addMessageToResult,
   initRuntimeResult,
-  rebuildResultFromMessages,
 } from "../src/child/result-builder.js";
 import { TOOL_RESULT_FAILED_MESSAGE } from "../src/shared/types.js";
 import { setupFixtureHooks } from "./fixtures.js";
@@ -127,66 +126,4 @@ describe("runtime finalOutput construction invariants", () => {
       expect(result.errorMessage).toBe(expected);
     },
   );
-
-  test("rebuildResultFromMessages replaces stale finalOutput with newer assistant text", () => {
-    const result = makeResult();
-    addMessageToResult(result, makeTextMessage("stale"));
-    rebuildResultFromMessages(result, [makeTextMessage("authoritative")]);
-    expect(result.finalOutput).toBe("authoritative");
-    expect(result.messages).toHaveLength(1);
-  });
-
-  test("rebuildResultFromMessages refreshes usage, stopReason, and errorMessage", () => {
-    const result = makeResult();
-    const stale = {
-      role: "assistant",
-      content: [{ type: "text", text: "stale" }],
-      usage: {
-        input: 100,
-        output: 200,
-        cacheRead: 30,
-        cacheWrite: 40,
-        totalTokens: 300,
-        cost: { total: 9 },
-      },
-      stopReason: "length",
-      errorMessage: "stale error",
-    } as unknown as Message;
-    const authoritative = {
-      role: "assistant",
-      content: [{ type: "text", text: "authoritative" }],
-      usage: {
-        input: 2,
-        output: 3,
-        cacheRead: 4,
-        cacheWrite: 5,
-        totalTokens: 6,
-        cost: { total: 0.7 },
-      },
-      stopReason: "error",
-      errorMessage: "final error",
-    } as unknown as Message;
-    addMessageToResult(result, stale);
-    rebuildResultFromMessages(result, [authoritative]);
-    expect(result.finalOutput).toBe("authoritative");
-    expect(result.usage.input).toBe(2);
-    expect(result.usage.output).toBe(3);
-    expect(result.usage.cacheRead).toBe(4);
-    expect(result.usage.cacheWrite).toBe(5);
-    expect(result.usage.cost).toBe(0.7);
-    expect(result.usage.contextTokens).toBe(6);
-    expect(result.stopReason).toBe("error");
-    expect(result.errorMessage).toBe("final error");
-  });
-
-  test("rebuildResultFromMessages with empty messages clears finalOutput and errors", () => {
-    const result = makeResult();
-    addMessageToResult(result, makeTextMessage("stale"));
-    addMessageToResult(result, makeToolResultMessage(true));
-    rebuildResultFromMessages(result, []);
-    expect(result.finalOutput).toBe("");
-    expect(result.errorMessage).toBeUndefined();
-    expect(result.stopReason).toBeUndefined();
-    expect(result.messages).toHaveLength(0);
-  });
 });

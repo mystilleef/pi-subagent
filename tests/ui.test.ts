@@ -35,6 +35,8 @@ import type {
 import {
   createDefaultFakeTheme,
   emitAgentEnd,
+  emitBashToolCall,
+  emitMessageEnd,
   getSubagentTool,
   makeBareCtx,
   makeMessageRenderOptions,
@@ -381,8 +383,16 @@ test("result details track tool calls from subagent execution", async () => {
   const { tool, cwd } = await setupTest({
     sendMessage: (msg) => sentMessages.push(msg),
     piScript: `#!/bin/sh
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","name":"bash","id":"1","arguments":{"command":"ls"}}]}}'
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"final"}]}}'
+${emitBashToolCall("1")}
+${emitMessageEnd({
+  role: "assistant",
+  content: [
+    {
+      type: "text",
+      text: "final",
+    },
+  ],
+})}
 ${emitAgentEnd()}
 exit 0
 `,
@@ -403,8 +413,16 @@ test("result details show tool call name not final output text", async () => {
   const { tool, cwd } = await setupTest({
     sendMessage: (msg) => sentMessages.push(msg),
     piScript: `#!/bin/sh
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","name":"bash","id":"1","arguments":{"command":"ls"}}]}}'
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"final"}]}}'
+${emitBashToolCall("1")}
+${emitMessageEnd({
+  role: "assistant",
+  content: [
+    {
+      type: "text",
+      text: "final",
+    },
+  ],
+})}
 ${emitAgentEnd()}
 exit 0
 `,
@@ -426,11 +444,57 @@ test("non-debug result details expose derived progress without raw child data", 
   const { tool, cwd } = await setupTest({
     sendMessage: (msg) => sentMessages.push(msg),
     piScript: `#!/bin/sh
-printf '%s\\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"old"}]}}'
-printf '%s\\n' '{"type":"message_end","message":{"role":"toolResult","content":[{"type":"text","text":"old result"}],"toolCallId":"old"}}'
-printf '%s\\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"checkpoint"}]}}'
-printf '%s\\n' '{"type":"message_end","message":{"role":"toolResult","content":[{"type":"text","text":"fresh result"}],"toolCallId":"1"}}'
-printf '%s\\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","name":"bash","id":"2","arguments":{"command":"${longCommand}"}}]}}'
+${emitMessageEnd({
+  role: "assistant",
+  content: [
+    {
+      type: "text",
+      text: "old",
+    },
+  ],
+})}
+${emitMessageEnd({
+  role: "toolResult",
+  content: [
+    {
+      type: "text",
+      text: "old result",
+    },
+  ],
+  toolCallId: "old",
+})}
+${emitMessageEnd({
+  role: "assistant",
+  content: [
+    {
+      type: "text",
+      text: "checkpoint",
+    },
+  ],
+})}
+${emitMessageEnd({
+  role: "toolResult",
+  content: [
+    {
+      type: "text",
+      text: "fresh result",
+    },
+  ],
+  toolCallId: "1",
+})}
+${emitMessageEnd({
+  role: "assistant",
+  content: [
+    {
+      type: "toolCall",
+      name: "bash",
+      id: "2",
+      arguments: {
+        command: longCommand,
+      },
+    },
+  ],
+})}
 ${emitAgentEnd()}
 exit 0
 `,
@@ -457,8 +521,28 @@ test("debug result details include child messages in sent result card", async ()
   const { tool, cwd } = await setupTest({
     sendMessage: (msg) => sentMessages.push(msg),
     piScript: `#!/bin/sh
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"checkpoint"}]}}'
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","name":"read","id":"debug-1","arguments":{"path":"safe.txt"}}]}}'
+${emitMessageEnd({
+  role: "assistant",
+  content: [
+    {
+      type: "text",
+      text: "checkpoint",
+    },
+  ],
+})}
+${emitMessageEnd({
+  role: "assistant",
+  content: [
+    {
+      type: "toolCall",
+      name: "read",
+      id: "debug-1",
+      arguments: {
+        path: "safe.txt",
+      },
+    },
+  ],
+})}
 ${emitAgentEnd()}
 exit 0
 `,
@@ -2588,8 +2672,24 @@ test("result detail shape compatible with preserved nested activity progress", a
     sendMessage: (msg) => sentMessages.push(msg),
     piScript: `#!/bin/sh
 printf '%s\n' ${shellQuote(makeSubagentToolUpdateLine("Reading config.ts"))}
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","name":"bash","id":"tc-1","arguments":{"command":"ls"}}]}}'
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Outcome: completed"}],"usage":{"input":10,"output":20,"totalTokens":30,"cost":{"total":0.01}}}}'
+${emitBashToolCall("tc-1")}
+${emitMessageEnd({
+  role: "assistant",
+  content: [
+    {
+      type: "text",
+      text: "Outcome: completed",
+    },
+  ],
+  usage: {
+    input: 10,
+    output: 20,
+    totalTokens: 30,
+    cost: {
+      total: 0.01,
+    },
+  },
+})}
 ${emitAgentEnd()}
 exit 0
 `,
@@ -2616,8 +2716,36 @@ test("sanitized result details preserve progress tool calls without internal fie
     sendMessage: (msg) => sentMessages.push(msg),
     piScript: `#!/bin/sh
 printf '%s\n' ${shellQuote(makeSubagentToolUpdateLine("Scanning dependencies"))}
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","name":"read","id":"tc-read","arguments":{"path":"package.json"}}]}}'
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"}],"usage":{"input":5,"output":10,"totalTokens":15,"cost":{"total":0.005}}}}'
+${emitMessageEnd({
+  role: "assistant",
+  content: [
+    {
+      type: "toolCall",
+      name: "read",
+      id: "tc-read",
+      arguments: {
+        path: "package.json",
+      },
+    },
+  ],
+})}
+${emitMessageEnd({
+  role: "assistant",
+  content: [
+    {
+      type: "text",
+      text: "done",
+    },
+  ],
+  usage: {
+    input: 5,
+    output: 10,
+    totalTokens: 15,
+    cost: {
+      total: 0.005,
+    },
+  },
+})}
 ${emitAgentEnd()}
 exit 0
 `,

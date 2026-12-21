@@ -48,6 +48,9 @@ import {
   captureStdout,
   deliveryBarrier,
   emitAgentEnd,
+  emitChildRecord,
+  emitDoneWithComplete,
+  emitMessageEnd,
   emitSessionShutdown,
   getSubagentTool,
   HANG_PI_SCRIPT,
@@ -465,7 +468,24 @@ test("per-job notification completes lifecycle for error jobs", async () => {
       await installFakePi(
         binDir,
         `#!/bin/sh
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"error output"}],"usage":{"input":1,"output":1,"totalTokens":2,"cost":{"total":0}},"errorMessage":"child failure"}}'
+${emitMessageEnd({
+  role: "assistant",
+  content: [
+    {
+      type: "text",
+      text: "error output",
+    },
+  ],
+  usage: {
+    input: 1,
+    output: 1,
+    totalTokens: 2,
+    cost: {
+      total: 0,
+    },
+  },
+  errorMessage: "child failure",
+})}
 ${emitAgentEnd()}
 exit 1
 `,
@@ -850,11 +870,55 @@ case "$*" in
 esac
 if [ -n "$release" ]; then read -r _ < "$release"; fi
 if [ "$release" = "release-second" ]; then
-  printf '%s\\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"error output"}],"usage":{"input":1,"output":1,"totalTokens":2,"cost":{"total":0}},"errorMessage":"child failure"}}'
+  ${emitMessageEnd({
+    role: "assistant",
+    content: [
+      {
+        type: "text",
+        text: "error output",
+      },
+    ],
+    usage: {
+      input: 1,
+      output: 1,
+      totalTokens: 2,
+      cost: {
+        total: 0,
+      },
+    },
+    errorMessage: "child failure",
+  })}
   ${emitAgentEnd()}
   exit 1
 fi
-printf '%s\\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"},{"type":"toolCall","id":"tc-complete","name":"complete","arguments":{"outcome":"Success","status":"success"}}],"usage":{"input":1,"output":1,"cacheRead":0,"cacheWrite":0,"totalTokens":2,"cost":{"total":0}}}}'
+${emitMessageEnd({
+  role: "assistant",
+  content: [
+    {
+      type: "text",
+      text: "done",
+    },
+    {
+      type: "toolCall",
+      id: "tc-complete",
+      name: "complete",
+      arguments: {
+        outcome: "Success",
+        status: "success",
+      },
+    },
+  ],
+  usage: {
+    input: 1,
+    output: 1,
+    cacheRead: 0,
+    cacheWrite: 0,
+    totalTokens: 2,
+    cost: {
+      total: 0,
+    },
+  },
+})}
 ${emitAgentEnd()}
 exit 0
 `;
@@ -1585,7 +1649,7 @@ test("orchestrator forwards ctx.modelRegistry to runSingleAgent affecting thinki
     binDir,
     `#!/bin/sh
 ${CAPTURE_PI_ARGS_SH}
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"},{"type":"toolCall","id":"tc-complete","name":"complete","arguments":{"outcome":"Success","status":"success"}}],"usage":{"input":1,"output":1,"totalTokens":2,"cost":{"total":0}}}}'
+${emitDoneWithComplete()}
 ${emitAgentEnd()}
 exit 0
 `,
@@ -1641,7 +1705,7 @@ test("orchestrator registry miss falls back to static catalog thinking resolutio
     binDir,
     `#!/bin/sh
 ${CAPTURE_PI_ARGS_SH}
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"},{"type":"toolCall","id":"tc-complete","name":"complete","arguments":{"outcome":"Success","status":"success"}}],"usage":{"input":1,"output":1,"totalTokens":2,"cost":{"total":0}}}}'
+${emitDoneWithComplete()}
 ${emitAgentEnd()}
 exit 0
 `,
@@ -2037,8 +2101,57 @@ exit 0
     const { tool, cwd } = await setupTest({
       sendMessage: (msg) => sentMessages.push(msg),
       piScript: `#!/bin/sh
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","name":"bash","id":"tc-1","arguments":{"command":"ls"}}],"usage":{"input":12,"output":8,"cacheRead":3,"cacheWrite":1,"totalTokens":24,"cost":{"total":0.05}}}}'
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"},{"type":"toolCall","id":"tc-complete","name":"complete","arguments":{"outcome":"Success","status":"success"}}],"usage":{"input":5,"output":5,"cacheRead":0,"cacheWrite":0,"totalTokens":10,"cost":{"total":0.02}}}}'
+${emitMessageEnd({
+  role: "assistant",
+  content: [
+    {
+      type: "toolCall",
+      name: "bash",
+      id: "tc-1",
+      arguments: {
+        command: "ls",
+      },
+    },
+  ],
+  usage: {
+    input: 12,
+    output: 8,
+    cacheRead: 3,
+    cacheWrite: 1,
+    totalTokens: 24,
+    cost: {
+      total: 0.05,
+    },
+  },
+})}
+${emitMessageEnd({
+  role: "assistant",
+  content: [
+    {
+      type: "text",
+      text: "done",
+    },
+    {
+      type: "toolCall",
+      id: "tc-complete",
+      name: "complete",
+      arguments: {
+        outcome: "Success",
+        status: "success",
+      },
+    },
+  ],
+  usage: {
+    input: 5,
+    output: 5,
+    cacheRead: 0,
+    cacheWrite: 0,
+    totalTokens: 10,
+    cost: {
+      total: 0.02,
+    },
+  },
+})}
 ${emitAgentEnd()}
 exit 0
 `,
@@ -2237,7 +2350,34 @@ exit 0
         throw new Error("appendEntry disk error");
       },
       piScript: `#!/bin/sh
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"},{"type":"toolCall","id":"tc-complete","name":"complete","arguments":{"outcome":"Success","status":"success"}}],"usage":{"input":11,"output":7,"cacheRead":2,"cacheWrite":1,"totalTokens":21,"cost":{"total":0.03}}}}'
+${emitMessageEnd({
+  role: "assistant",
+  content: [
+    {
+      type: "text",
+      text: "done",
+    },
+    {
+      type: "toolCall",
+      id: "tc-complete",
+      name: "complete",
+      arguments: {
+        outcome: "Success",
+        status: "success",
+      },
+    },
+  ],
+  usage: {
+    input: 11,
+    output: 7,
+    cacheRead: 2,
+    cacheWrite: 1,
+    totalTokens: 21,
+    cost: {
+      total: 0.03,
+    },
+  },
+})}
 ${emitAgentEnd()}
 exit 0
 `,
@@ -2274,7 +2414,34 @@ exit 0
 
 describe("ledger fault-isolation catch paths", () => {
   const DONE_PI_SCRIPT = `#!/bin/sh
-printf '%s\\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"},{"type":"toolCall","id":"tc-complete","name":"complete","arguments":{"outcome":"Success","status":"success"}}],"usage":{"input":5,"output":3,"cacheRead":0,"cacheWrite":0,"totalTokens":8,"cost":{"total":0.01}}}}'
+${emitMessageEnd({
+  role: "assistant",
+  content: [
+    {
+      type: "text",
+      text: "done",
+    },
+    {
+      type: "toolCall",
+      id: "tc-complete",
+      name: "complete",
+      arguments: {
+        outcome: "Success",
+        status: "success",
+      },
+    },
+  ],
+  usage: {
+    input: 5,
+    output: 3,
+    cacheRead: 0,
+    cacheWrite: 0,
+    totalTokens: 8,
+    cost: {
+      total: 0.01,
+    },
+  },
+})}
 ${emitAgentEnd()}
 exit 0
 `;
@@ -2330,8 +2497,43 @@ exit 0
     const { tool, cwd } = await setupTest({
       sendMessage: (msg) => sentMessages.push(msg),
       piScript: `#!/bin/sh
-printf '%s\\n' '{"type":"tool_execution_update","toolName":"subagent","partialResult":{"content":[{"type":"text","text":"nested"}],"details":{"results":[],"usageTree":{"id":"nested-child","agent":"worker"}}}}'
-printf '%s\\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"},{"type":"toolCall","id":"tc-complete","name":"complete","arguments":{"outcome":"Success","status":"success"}}]}}'
+${emitChildRecord({
+  type: "tool_execution_update",
+  toolName: "subagent",
+  partialResult: {
+    content: [
+      {
+        type: "text",
+        text: "nested",
+      },
+    ],
+    details: {
+      results: [],
+      usageTree: {
+        id: "nested-child",
+        agent: "worker",
+      },
+    },
+  },
+})}
+${emitMessageEnd({
+  role: "assistant",
+  content: [
+    {
+      type: "text",
+      text: "done",
+    },
+    {
+      type: "toolCall",
+      id: "tc-complete",
+      name: "complete",
+      arguments: {
+        outcome: "Success",
+        status: "success",
+      },
+    },
+  ],
+})}
 ${emitAgentEnd()}
 exit 0
 `,

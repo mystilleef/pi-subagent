@@ -49,27 +49,31 @@ const COMPLETE_REMINDER =
 
 /**
  * Reminds the model once when it ends with a text response but never calls
- * `complete`; a second omission fails the run in the parent.
+ * `complete`; a second omission fails the run in the parent. Cancels threshold
+ * compaction after a successful `complete` call so `pi` sends no summary
+ * request nobody reads.
  *
  * Uses `turn_end` because it continues the same agent run, while
  * `agent_before_settle` starts a separate one.
  */
 function registerCompleteReminder(pi: ExtensionAPI): void {
-  let isSettled = false;
+  let isReminderSent = false;
   let isAwaitingReply = false;
+  let hasCompleteSucceeded = false;
 
   pi.on("turn_end", ({ entries, message, outcome, toolResults }) => {
     if (outcome !== "completed") return;
     isAwaitingReply = false;
-    isSettled ||= toolResults.some(
+    hasCompleteSucceeded ||= toolResults.some(
       (result) => result.toolName === completeTool.name && !result.isError,
     );
-    if (isSettled || toolResults.length > 0) return;
+    if (hasCompleteSucceeded || isReminderSent || toolResults.length > 0)
+      return;
     const hasText =
       message.role === "assistant" &&
       message.content.some((part) => part.type === "text" && part.text.trim());
     if (!hasText) return;
-    isSettled = true;
+    isReminderSent = true;
     isAwaitingReply = true;
     return {
       entries: [
@@ -84,6 +88,15 @@ function registerCompleteReminder(pi: ExtensionAPI): void {
       continue: true,
     };
   });
+
+  // A threshold compaction after a successful `complete` would spend a
+  // provider request on a summary nobody reads. Overflow recovery still needs
+  // its compaction.
+  pi.on("session_before_compact", ({ reason }) =>
+    reason === "threshold" && hasCompleteSucceeded
+      ? { cancel: true }
+      : undefined,
+  );
 
   // The parent reports the last assistant text as the result, so stray text in
   // the reply would replace the original response.

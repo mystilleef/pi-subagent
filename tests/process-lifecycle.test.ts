@@ -31,8 +31,11 @@ import {
   makeAssistantMessage,
   makeRuntimeResult,
   makeSubagentDetails,
+  serializeChildRecord,
   setupHooks,
   setupTest,
+  shellQuote,
+  waitForPath,
 } from "./helpers.js";
 
 setupHooks();
@@ -251,10 +254,167 @@ exit 0
   expect(result.finalOutput).toBe("done after agent_end");
 });
 
+test("runSingleAgent processes a final record lacking a line feed", async () => {
+  const finalRecord = serializeChildRecord({
+    type: "message_end",
+    message: makeAssistantMessage("final record", {
+      content: [
+        { type: "text", text: "final record" },
+        {
+          type: "toolCall",
+          id: "tc-complete",
+          name: "complete",
+          arguments: { outcome: "Success", status: "success" },
+        },
+      ],
+    }),
+  });
+  const { cwd } = await setupTest({
+    piScript: `#!/bin/sh
+printf '%s' ${shellQuote(finalRecord)}
+exit 0
+`,
+  });
+  const { result } = await runSingleAgent(
+    cwd,
+    [hangAgent],
+    "hang",
+    "task",
+    undefined,
+    undefined,
+    makeSubagentDetails,
+    undefined,
+    "off",
+  );
+  expect(result.exitCode).toBe(0);
+  expect(result.finalOutput).toBe("final record");
+  expect(result.outcome).toBe("Success");
+});
+
 test("runSingleAgent honors explicit lower agent-end grace", async () => {
   const { result, elapsedMs } = await runAgentEndTimeoutScenario();
   expect(elapsedMs).toBeLessThan(500);
   expect(result.termination?.cancelReason).toBe("agent_end_timeout");
+});
+
+test("runSingleAgent default agent-end grace allows natural delayed exit", async () => {
+  delete process.env.PI_SUBAGENT_AGENT_END_GRACE_MS;
+  const { cwd } = await setupTest({
+    piScript: `#!/bin/sh
+${emitDoneWithComplete()}
+${emitAgentEnd([])}
+${emitAgentSettled()}
+sleep 0.3
+${emitMessageEnd(makeAssistantMessage("late output"))}
+exit 0
+`,
+  });
+  const { result } = await runSingleAgent(
+    cwd,
+    [hangAgent],
+    "hang",
+    "task",
+    undefined,
+    undefined,
+    makeSubagentDetails,
+    undefined,
+    "off",
+  );
+  expect(result.exitCode).toBe(0);
+  expect(result.finalOutput).toBe("late output");
+  expect(result.termination).toBeUndefined();
+});
+
+test("runSingleAgent clears pending grace timer when a settled child exits naturally", async () => {
+  process.env.PI_SUBAGENT_AGENT_END_GRACE_MS = "25";
+  const { cwd } = await setupTest({
+    piScript: `#!/bin/sh
+${emitDoneWithComplete()}
+${emitAgentEnd([])}
+${emitAgentSettled()}
+exit 0
+`,
+  });
+  const { result } = await runSingleAgent(
+    cwd,
+    [hangAgent],
+    "hang",
+    "task",
+    undefined,
+    undefined,
+    makeSubagentDetails,
+    undefined,
+    "off",
+  );
+  expect(result.termination).toBeUndefined();
+  await Bun.sleep(75);
+  expect(result.termination).toBeUndefined();
+});
+
+test("runSingleAgent does not arm grace from agent_end after a valid report", async () => {
+  process.env.PI_SUBAGENT_AGENT_END_GRACE_MS = "25";
+  const { cwd } = await setupTest({
+    piScript: `#!/bin/sh
+${emitDoneWithComplete()}
+${emitAgentEnd([])}
+sleep 0.15
+${emitMessageEnd(makeAssistantMessage("after agent_end"))}
+exit 0
+`,
+  });
+  const { result } = await runSingleAgent(
+    cwd,
+    [hangAgent],
+    "hang",
+    "task",
+    undefined,
+    undefined,
+    makeSubagentDetails,
+    undefined,
+    "off",
+  );
+  expect(result.exitCode).toBe(0);
+  expect(result.finalOutput).toBe("after agent_end");
+  expect(result.termination).toBeUndefined();
+});
+
+test("runSingleAgent keeps a pre-settlement stall alive until host abort", async () => {
+  process.env.PI_SUBAGENT_AGENT_END_GRACE_MS = "25";
+  const { cwd } = await setupTest({
+    piScript: `#!/bin/sh
+trap 'exit 0' TERM
+${emitDoneWithComplete()}
+${emitAgentEnd([])}
+sleep 0.1
+printf 'stalled\\n' > stalled.txt
+sleep 10 &
+wait $!
+`,
+  });
+  const controller = new AbortController();
+  const promise = runSingleAgent(
+    cwd,
+    [hangAgent],
+    "hang",
+    "task",
+    controller.signal,
+    undefined,
+    makeSubagentDetails,
+    undefined,
+    "off",
+  );
+  try {
+    await waitForPath(path.join(cwd, "stalled.txt"), "pre-settlement stall");
+    controller.abort("host abort during stall");
+    const outcome = await promise;
+    expect(outcome.kind).toBe("aborted");
+    expect(outcome.result.termination?.cancelReason).toBe(
+      "host abort during stall",
+    );
+  } finally {
+    controller.abort("host abort during stall");
+    await promise;
+  }
 });
 
 test.each([
@@ -368,7 +528,7 @@ wait $!
   expect(result.errorMessage).toBe(formatAgentFailure(MISSING_COMPLETE_REASON));
 });
 
-describe("agent_end message snapshot rebuild", () => {
+describe("agent_end snapshot messages", () => {
   async function runSnapshotScript(lines: string[]): Promise<SingleResult> {
     const { cwd } = await setupTest({
       piScript: `#!/bin/sh
@@ -390,7 +550,7 @@ exit 0
     return result;
   }
 
-  test("non-empty agent_end messages restore missed final streamed message", async () => {
+  test("non-empty agent_end messages neither restore missed output nor duplicate streamed usage", async () => {
     const streamed = makeAssistantMessage("streamed", {
       usage: {
         input: 1,
@@ -410,22 +570,26 @@ exit 0
         totalTokens: 7,
         cost: { total: 0.2 },
       },
-      stopReason: "length",
+      stopReason: "error",
+      errorMessage: "missed error",
     });
     const result = await runSnapshotScript([
       emitMessageEnd(streamed),
       emitAgentEnd([streamed, missed]),
     ]);
     expect(result.exitCode).toBe(0);
-    expect(result.finalOutput).toBe("missed final");
-    expect(result.messages).toHaveLength(2);
-    expect(result.usage.turns).toBe(2);
-    expect(result.usage.input).toBe(4);
-    expect(result.usage.output).toBe(6);
-    expect(result.usage.cacheRead).toBe(1);
-    expect(result.usage.cacheWrite).toBe(2);
-    expect(result.usage.cost).toBeCloseTo(0.3);
-    expect(result.stopReason).toBe("length");
+    expect(result.finalOutput).toBe("streamed");
+    expect(result.messages).toEqual([streamed] as unknown as Message[]);
+    expect(result.usage.turns).toBe(1);
+    expect(result.usage.input).toBe(1);
+    expect(result.usage.output).toBe(2);
+    expect(result.usage.cacheRead).toBe(0);
+    expect(result.usage.cacheWrite).toBe(0);
+    expect(result.usage.cost).toBeCloseTo(0.1);
+    expect(result.stopReason).toBe("stop");
+    expect(result.errorMessage).toBe(
+      formatAgentFailure(MISSING_COMPLETE_REASON),
+    );
   });
 
   test("empty agent_end messages preserve streamed state", async () => {
@@ -451,49 +615,6 @@ exit 0
     expect(result.usage.output).toBe(6);
     expect(result.usage.cost).toBe(0.4);
     expect(result.stopReason).toBe("stop");
-  });
-
-  test("snapshot rebuild recomputes derived result fields", async () => {
-    const stale = makeAssistantMessage("stale", {
-      usage: {
-        input: 100,
-        output: 200,
-        cacheRead: 30,
-        cacheWrite: 40,
-        totalTokens: 300,
-        cost: { total: 9 },
-      },
-      stopReason: "length",
-      errorMessage: "stale error",
-    });
-    const authoritative = makeAssistantMessage("authoritative", {
-      usage: {
-        input: 2,
-        output: 3,
-        cacheRead: 4,
-        cacheWrite: 5,
-        totalTokens: 6,
-        cost: { total: 0.7 },
-      },
-      stopReason: "error",
-      errorMessage: "final error",
-    });
-    const result = await runSnapshotScript([
-      emitMessageEnd(stale),
-      emitAgentEnd([authoritative]),
-    ]);
-    expect(result.exitCode).toBe(0);
-    expect(result.finalOutput).toBe("authoritative");
-    expect(result.messages).toHaveLength(1);
-    expect(result.usage.turns).toBe(1);
-    expect(result.usage.input).toBe(2);
-    expect(result.usage.output).toBe(3);
-    expect(result.usage.cacheRead).toBe(4);
-    expect(result.usage.cacheWrite).toBe(5);
-    expect(result.usage.cost).toBe(0.7);
-    expect(result.usage.contextTokens).toBe(6);
-    expect(result.stopReason).toBe("error");
-    expect(result.errorMessage).toBe("final error");
   });
 
   describe("when pi continues after agent_end", () => {
@@ -547,12 +668,17 @@ exit 0
         ...failedRun,
         emitMessageEnd(report),
         emitAgentEnd([report]),
+        emitAgentSettled(),
         "sleep 10 &",
         "wait $!",
       ]);
       expect(result.termination?.cancelReason).toBe("agent_end_timeout");
       expect(result.exitCode).toBe(0);
       expect(hasSubagentFailed(result)).toBe(false);
+      expect(result.outcome).toBe("Recovered");
+      expect(result.finalOutput).toBe("the answer");
+      expect(result.usage.turns).toBe(3);
+      expect(result.usage.input).toBe(3);
     });
 
     test("fails with the provider error when every retry fails", async () => {
@@ -625,7 +751,7 @@ test.each([
     name: "runSingleAgent prefers toolResult details.outcome over assistant arguments.outcome",
     piScript: `#!/bin/sh
 ${emitMessageEnd({ role: "assistant", content: [{ type: "toolCall", id: "tc-1", name: "complete", arguments: { outcome: "Assistant outcome", status: "success" } }] })}
-printf '%s\\n' '{"type":"tool_result_end","message":{"role":"toolResult","toolCallId":"tc-1","details":{"outcome":"Tool outcome beats assistant"}}}'
+${emitMessageEnd({ role: "toolResult", toolCallId: "tc-1", details: { outcome: "Tool outcome beats assistant" } })}
 ${emitAgentEnd([])}
 exit 0
 `,
@@ -635,9 +761,9 @@ exit 0
     name: "runSingleAgent handles multiple complete calls, newer invalid/blank calls do not block older valid outcomes",
     piScript: `#!/bin/sh
 ${emitMessageEnd({ role: "assistant", content: [{ type: "toolCall", id: "tc-1", name: "complete", arguments: { outcome: "First valid", status: "success" } }] })}
-printf '%s\\n' '{"type":"tool_result_end","message":{"role":"toolResult","toolCallId":"tc-1","details":{"outcome":"First valid"}}}'
+${emitMessageEnd({ role: "toolResult", toolCallId: "tc-1", details: { outcome: "First valid" } })}
 ${emitMessageEnd({ role: "assistant", content: [{ type: "toolCall", id: "tc-2", name: "complete", arguments: { outcome: "   ", status: "success" } }] })}
-printf '%s\\n' '{"type":"tool_result_end","message":{"role":"toolResult","toolCallId":"tc-2","details":{"outcome":"   "}}}'
+${emitMessageEnd({ role: "toolResult", toolCallId: "tc-2", details: { outcome: "   " } })}
 ${emitAgentEnd([])}
 exit 0
 `,
@@ -687,7 +813,7 @@ exit 0
 test("runSingleAgent reads completion from arguments despite failed complete toolResult", async () => {
   const piScript = `#!/bin/sh
 ${emitMessageEnd({ role: "assistant", content: [{ type: "toolCall", id: "tc-1", name: "complete", arguments: { outcome: "Should be ignored", status: "success" } }] })}
-printf '%s\\n' '{"type":"tool_result_end","message":{"role":"toolResult","toolCallId":"tc-1","isError":true}}'
+${emitMessageEnd({ role: "toolResult", toolCallId: "tc-1", isError: true })}
 ${emitAgentEnd([])}
 exit 0
 `;
@@ -712,8 +838,9 @@ test("runSingleAgent preserves outcome during agent-end timeout with no assistan
     piScript: `#!/bin/sh
 trap 'exit 0' TERM
 ${emitMessageEnd({ role: "assistant", content: [{ type: "toolCall", id: "tc-1", name: "complete", arguments: { outcome: "Timed out outcome", status: "success" } }] })}
-printf '%s\\n' '{"type":"tool_result_end","message":{"role":"toolResult","toolCallId":"tc-1","details":{"outcome":"Timed out outcome"}}}'
+${emitMessageEnd({ role: "toolResult", toolCallId: "tc-1", details: { outcome: "Timed out outcome" } })}
 ${emitAgentEnd([])}
+${emitAgentSettled()}
 sleep 10 &
 wait $!
 `,
@@ -738,7 +865,7 @@ test("runSingleAgent deletes extracted outcome when child exits non-zero", async
   const { cwd } = await setupTest({
     piScript: `#!/bin/sh
 ${emitMessageEnd({ role: "assistant", content: [{ type: "toolCall", id: "tc-1", name: "complete", arguments: { outcome: "Should be deleted", status: "success" } }] })}
-printf '%s\\n' '{"type":"tool_result_end","message":{"role":"toolResult","toolCallId":"tc-1","details":{"outcome":"Should be deleted"}}}'
+${emitMessageEnd({ role: "toolResult", toolCallId: "tc-1", details: { outcome: "Should be deleted" } })}
 ${emitAgentEnd([])}
 exit 1
 `,
@@ -763,7 +890,7 @@ test("runSingleAgent deletes extracted outcome when host aborts after outcome", 
     piScript: `#!/bin/sh
 trap 'exit 0' TERM
 ${emitMessageEnd({ role: "assistant", content: [{ type: "toolCall", id: "tc-1", name: "complete", arguments: { outcome: "Aborted outcome", status: "success" } }] })}
-printf '%s\\n' '{"type":"tool_result_end","message":{"role":"toolResult","toolCallId":"tc-1","details":{"outcome":"Aborted outcome"}}}'
+${emitMessageEnd({ role: "toolResult", toolCallId: "tc-1", details: { outcome: "Aborted outcome" } })}
 ${emitAgentEnd([])}
 sleep 10 &
 wait $!
@@ -852,7 +979,7 @@ exit ${exitCode}
     const result = await runScript(`
 ${emitMessageEnd(makeAssistantMessage("working"))}
 ${emitMessageEnd(makeAssistantMessage("bash false", { content: [{ type: "toolCall", id: "tc-bash", name: "bash", arguments: { command: "false" } }], stopReason: "toolUse" }))}
-printf '%s\\n' '{"type":"tool_result_end","message":{"role":"toolResult","toolCallId":"tc-bash","isError":true,"content":[{"type":"text","text":"error"}]}}'
+${emitMessageEnd({ role: "toolResult", toolCallId: "tc-bash", isError: true, content: [{ type: "text", text: "error" }] })}
 ${emitMessageEnd(makeAssistantMessage("done", { content: [{ type: "toolCall", id: "tc-complete", name: "complete", arguments: { outcome: "recovered", status: "success" } }], stopReason: "toolUse" }))}
 ${emitAgentEnd([])}
 `);
@@ -908,7 +1035,7 @@ ${emitAgentEnd([])}
     const result = await runScript(`
 ${emitMessageEnd(makeAssistantMessage("working"))}
 ${emitMessageEnd(makeAssistantMessage("bash false", { content: [{ type: "toolCall", id: "tc-bash", name: "bash", arguments: { command: "false" } }], stopReason: "toolUse" }))}
-printf '%s\\n' '{"type":"tool_result_end","message":{"role":"toolResult","toolCallId":"tc-bash","isError":true,"content":[{"type":"text","text":"error"}]}}'
+${emitMessageEnd({ role: "toolResult", toolCallId: "tc-bash", isError: true, content: [{ type: "text", text: "error" }] })}
 ${emitMessageEnd(makeAssistantMessage("done", { content: [{ type: "toolCall", id: "tc-complete", name: "complete", arguments: { outcome: "missing required spec", status: "failure" } }], stopReason: "toolUse" }))}
 ${emitAgentEnd([])}
 `);
@@ -1064,6 +1191,7 @@ test.each([
 printf '${row.terminator}other stderr\\n' >&2
 ${emitDoneWithComplete()}
 ${emitAgentEnd([])}
+${emitAgentSettled()}
 sleep 10 &
 wait $!
 `,
@@ -1086,36 +1214,69 @@ wait $!
   },
 );
 
-test("runSingleAgent sets errorMessage when a toolResult error occurs without a complete outcome", async () => {
-  const { cwd } = await setupTest({
-    piScript: `#!/bin/sh
+test.each([
+  {
+    condition: "a toolResult error occurs",
+    events: `
 ${emitMessageEnd(makeAssistantMessage("bash false", { content: [{ type: "toolCall", id: "tc-1", name: "bash", arguments: { command: "false" } }] }))}
-printf '%s\\n' '{"type":"tool_result_end","message":{"role":"toolResult","toolCallId":"tc-1","isError":true,"content":[{"type":"text","text":"error"}]}}'
+${emitMessageEnd({ role: "toolResult", toolCallId: "tc-1", isError: true, content: [{ type: "text", text: "error" }] })}`,
+  },
+  {
+    condition: "a later successful tool result clears the provisional error",
+    events: `
+${emitMessageEnd(
+  makeAssistantMessage("bash false", {
+    content: [
+      {
+        type: "toolCall",
+        id: "tc-1",
+        name: "bash",
+        arguments: { command: "false" },
+      },
+      {
+        type: "toolCall",
+        id: "tc-2",
+        name: "read",
+        arguments: { path: "README.md" },
+      },
+    ],
+  }),
+)}
+${emitMessageEnd({ role: "toolResult", toolCallId: "tc-1", isError: true, content: [{ type: "text", text: "error" }] })}
+${emitMessageEnd({ role: "toolResult", toolCallId: "tc-2", isError: false, content: [{ type: "text", text: "ok" }] })}`,
+  },
+])(
+  "runSingleAgent sets errorMessage when $condition without a complete outcome",
+  async ({ events }) => {
+    const { cwd } = await setupTest({
+      piScript: `#!/bin/sh
+${events}
 ${emitAgentEnd([])}
 exit 0
 `,
-  });
-  const { result } = await runSingleAgent(
-    cwd,
-    [hangAgent],
-    "hang",
-    "task",
-    undefined,
-    undefined,
-    makeSubagentDetails,
-    undefined,
-    "off",
-  );
-  expect(result.exitCode).toBe(0);
-  expect(result.outcome).toBeUndefined();
-  expect(result.errorMessage).toBe(TOOL_RESULT_FAILED_MESSAGE);
-});
+    });
+    const { result } = await runSingleAgent(
+      cwd,
+      [hangAgent],
+      "hang",
+      "task",
+      undefined,
+      undefined,
+      makeSubagentDetails,
+      undefined,
+      "off",
+    );
+    expect(result.exitCode).toBe(0);
+    expect(result.outcome).toBeUndefined();
+    expect(result.errorMessage).toBe(TOOL_RESULT_FAILED_MESSAGE);
+  },
+);
 
 test("runSingleAgent preserves complete outcome when complete toolResult errors", async () => {
   const { cwd } = await setupTest({
     piScript: `#!/bin/sh
 ${emitMessageEnd(makeAssistantMessage("completed despite error", { content: [{ type: "toolCall", id: "tc-1", name: "complete", arguments: { outcome: "Completed despite error", status: "success" } }] }))}
-printf '%s\\n' '{"type":"tool_result_end","message":{"role":"toolResult","toolCallId":"tc-1","isError":true,"details":{"outcome":"Completed despite error"}}}'
+${emitMessageEnd({ role: "toolResult", toolCallId: "tc-1", isError: true, details: { outcome: "Completed despite error" } })}
 ${emitAgentEnd([])}
 exit 0
 `,
@@ -1136,27 +1297,41 @@ exit 0
   expect(result.errorMessage).toBe(TOOL_RESULT_FAILED_MESSAGE);
 });
 
-test("runSingleAgent extracts complete outcome from agent_end snapshot despite toolResult error", async () => {
-  const assistantMsg = makeAssistantMessage("used complete", {
+test.each([
+  {
+    name: "without an assistant errorMessage falls back to the generic message",
+    assistantErrorMessage: undefined,
+    expectedErrorMessage: TOOL_RESULT_FAILED_MESSAGE,
+  },
+  {
+    name: "preserves a specific assistant errorMessage over the generic message",
+    assistantErrorMessage: "specific error",
+    expectedErrorMessage: "specific error",
+  },
+])("runSingleAgent propagates toolResult error $name", async (row) => {
+  const assistant = makeAssistantMessage("used tool", {
+    ...(row.assistantErrorMessage === undefined
+      ? {}
+      : { errorMessage: row.assistantErrorMessage }),
     content: [
       {
         type: "toolCall",
-        id: "tc-complete",
-        name: "complete",
-        arguments: { outcome: "Snapshot succeeded", status: "success" },
+        id: "tc-1",
+        name: "bash",
+        arguments: { command: "false" },
       },
     ],
   });
   const toolError = {
     role: "toolResult",
-    toolCallId: "tc-complete",
+    toolCallId: "tc-1",
     isError: true,
-    content: [{ type: "text", text: "complete toolResult error" }],
+    content: [{ type: "text", text: "error" }],
   } as Record<string, unknown>;
   const { cwd } = await setupTest({
     piScript: `#!/bin/sh
-${emitMessageEnd(assistantMsg)}
-${emitAgentEnd([assistantMsg, toolError])}
+${emitMessageEnd(assistant)}
+${emitMessageEnd(toolError)}
 exit 0
 `,
   });
@@ -1172,67 +1347,10 @@ exit 0
     "off",
   );
   expect(result.exitCode).toBe(0);
-  expect(result.outcome).toBe("Snapshot succeeded");
   expect(result.messages).toHaveLength(2);
+  expect(result.errorMessage).toBe(row.expectedErrorMessage);
+  expect(result.outcome).toBeUndefined();
 });
-
-test.each([
-  {
-    name: "without an assistant errorMessage falls back to the generic message",
-    assistantErrorMessage: undefined,
-    expectedErrorMessage: TOOL_RESULT_FAILED_MESSAGE,
-  },
-  {
-    name: "preserves a specific assistant errorMessage over the generic message",
-    assistantErrorMessage: "specific error",
-    expectedErrorMessage: "specific error",
-  },
-])(
-  "runSingleAgent rebuilds agent_end snapshot and propagates toolResult error $name",
-  async (row) => {
-    const assistant = makeAssistantMessage("used tool", {
-      ...(row.assistantErrorMessage === undefined
-        ? {}
-        : { errorMessage: row.assistantErrorMessage }),
-      content: [
-        {
-          type: "toolCall",
-          id: "tc-1",
-          name: "bash",
-          arguments: { command: "false" },
-        },
-      ],
-    });
-    const toolError = {
-      role: "toolResult",
-      toolCallId: "tc-1",
-      isError: true,
-      content: [{ type: "text", text: "error" }],
-    } as Record<string, unknown>;
-    const { cwd } = await setupTest({
-      piScript: `#!/bin/sh
-${emitMessageEnd(assistant)}
-${emitAgentEnd([assistant, toolError])}
-exit 0
-`,
-    });
-    const { result } = await runSingleAgent(
-      cwd,
-      [hangAgent],
-      "hang",
-      "task",
-      undefined,
-      undefined,
-      makeSubagentDetails,
-      undefined,
-      "off",
-    );
-    expect(result.exitCode).toBe(0);
-    expect(result.messages).toHaveLength(2);
-    expect(result.errorMessage).toBe(row.expectedErrorMessage);
-    expect(result.outcome).toBeUndefined();
-  },
-);
 
 describe("hasCompletedAgentOutput", () => {
   test("returns true when finalOutput has non-whitespace content", () => {

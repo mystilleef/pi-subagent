@@ -26,10 +26,10 @@ export function getCompleteReport(source: unknown): CompleteReport | undefined {
  * Extracts the latest schema-valid completion report from complete tool call
  * arguments in messages.
  *
- * Prefers call arguments over tool results (tool_result_end): `terminate: true`
- * can exit pi before delivering tool_result_end. Arguments arrive via
- * `message_end` streaming or the `agent_end` snapshot rebuild when streaming
- * misses them. Invalid calls—including missing or unknown status—never mask an
+ * Prefers call arguments over tool result messages: `completeTool.execute`
+ * returns `details.outcome` but omits the status available in call arguments.
+ * Messages accumulate from `message_end` records across every run of the
+ * child. Invalid calls—including missing or unknown status—never mask an
  * earlier valid call.
  */
 export function getLatestOutcomeFromMessages(

@@ -6,7 +6,7 @@ import { makeEmitUpdate } from "../src/child/streaming-progress.js";
 // Real progress exports are captured before registration so the mock
 // delegates inertly for every activity except the synthetic "unrenderable"
 // tool name, which lets tests exercise the defensive activityText-clear
-// branches in applyActivityUpdates when rendering yields undefined.
+// branch in makeEmitUpdate when rendering yields undefined.
 import * as realProgress from "../src/progress/progress.js";
 import type {
   StreamingProgress,
@@ -27,6 +27,7 @@ import {
   setupHooks,
   setupTest,
   shellQuote,
+  toolResultMessage,
 } from "./helpers.js";
 
 const realProgressSnapshot = { ...realProgress };
@@ -68,25 +69,6 @@ function makeRuntimeWithToolCall(
   return { ...makeSingleResult(), messages };
 }
 
-test("makeEmitUpdate preserves activity when toolResultCompleted arrives", () => {
-  const result = makeRuntimeWithToolCall("bash", { command: "ls" });
-  const emitUpdate = makeEmitUpdate(result, undefined, makeSubagentDetails);
-
-  // First call sets up activity
-  emitUpdate();
-
-  // Store initial activity
-  const initialActivity = result.progress?.activeToolActivity;
-  expect(initialActivity).toBeDefined();
-
-  // Send toolResultCompleted without new toolActivity
-  emitUpdate({ toolResultCompleted: true });
-
-  // Activity should be preserved
-  expect(result.progress?.activeToolActivity).toEqual(initialActivity);
-  expect(result.progress?.toolResultCompleted).toBe(true);
-});
-
 test("makeEmitUpdate merges tool activity with same tool name", () => {
   const result = makeRuntimeWithToolCall("subagent", {
     agent: "builder",
@@ -101,6 +83,7 @@ test("makeEmitUpdate merges tool activity with same tool name", () => {
 
   // Merge with same tool name but richer inputSummary
   emitUpdate({
+    toolCallId: "tc-1",
     toolActivity: {
       toolName: "subagent",
       inputSummary: "bash: scan src",
@@ -126,6 +109,7 @@ test("makeEmitUpdate merges tool activity with different tool name", () => {
 
   // Merge with different tool name - should replace entirely
   emitUpdate({
+    toolCallId: "tc-1",
     toolActivity: {
       toolName: "bash",
       inputSummary: "bash: ls",
@@ -134,24 +118,6 @@ test("makeEmitUpdate merges tool activity with different tool name", () => {
 
   expect(result.progress?.activeToolActivity?.toolName).toBe("bash");
   expect(result.progress?.activeToolActivity?.inputSummary).toBe("bash: ls");
-});
-
-test("makeEmitUpdate handles toolResultCompleted without existing activity", () => {
-  const result: RuntimeResult = {
-    ...makeSingleResult({ finalOutput: "done" }),
-    messages: [
-      { role: "assistant", content: [{ type: "text", text: "done" }] },
-    ] as Message[],
-  };
-  const emitUpdate = makeEmitUpdate(result, undefined, makeSubagentDetails);
-
-  // First call - no activity
-  emitUpdate();
-  expect(result.progress?.activeToolActivity).toBeUndefined();
-
-  // Send toolResultCompleted - should set flag
-  emitUpdate({ toolResultCompleted: true });
-  expect(result.progress?.toolResultCompleted).toBe(true);
 });
 
 test("makeEmitUpdate handles merge with child activity", () => {
@@ -167,6 +133,7 @@ test("makeEmitUpdate handles merge with child activity", () => {
 
   // Merge with child activity
   emitUpdate({
+    toolCallId: "tc-1",
     toolActivity: {
       toolName: "subagent",
       inputSummary: "bash: scan src",
@@ -196,6 +163,7 @@ test("makeEmitUpdate handles merge with instanceName", () => {
 
   // Merge with instanceName
   emitUpdate({
+    toolCallId: "tc-1",
     toolActivity: {
       toolName: "subagent",
       inputSummary: "subagent",
@@ -216,6 +184,7 @@ test("makeEmitUpdate merge: inputSummary === toolName fallback does not overwrit
   const emitUpdate = makeEmitUpdate(result, undefined, makeSubagentDetails);
   // Parser sends bare toolName fallback (inputSummary === toolName) — should retain parent's richer value
   emitUpdate({
+    toolCallId: "tc-1",
     toolActivity: { toolName: "subagent", inputSummary: "subagent" },
   });
   expect(result.progress?.activeToolActivity).toEqual({
@@ -234,6 +203,7 @@ test("makeEmitUpdate merge: inputSummary !== toolName overwrites parent inputSum
   const emitUpdate = makeEmitUpdate(result, undefined, makeSubagentDetails);
   // Parser sends richer inputSummary from nested child (different from toolName "subagent")
   emitUpdate({
+    toolCallId: "tc-1",
     toolActivity: { toolName: "subagent", inputSummary: "bash: scan src" },
   });
   expect(result.progress?.activeToolActivity).toEqual({
@@ -251,6 +221,7 @@ test("makeEmitUpdate merge: incoming without inputSummary preserves parent input
   const emitUpdate = makeEmitUpdate(result, undefined, makeSubagentDetails);
   // Incoming has no inputSummary — merge should keep parent's richer semantic value
   emitUpdate({
+    toolCallId: "tc-1",
     toolActivity: {
       toolName: "subagent",
       child: { toolName: "bash", inputSummary: "bash: ls" },
@@ -288,6 +259,7 @@ test("makeEmitUpdate streaming integration: subagent preview starts with semanti
   expect(result.progress?.activityText).toBe("subagent: builder");
   // Parser sends richer nested child data — merge prefers incoming inputSummary
   emitUpdate({
+    toolCallId: "tc-1",
     toolActivity: {
       toolName: "subagent",
       inputSummary: "bash: scan src",
@@ -301,55 +273,87 @@ test("makeEmitUpdate streaming integration: subagent preview starts with semanti
   expect(result.progress?.activityText).toBe("bash: scan src - bash: scan src");
 });
 
-test("makeEmitUpdate preserves stored activity tree when toolResultCompleted arrives without new toolActivity", () => {
+test("makeEmitUpdate returns to the call preview when a tool result arrives", () => {
   const result = makeRuntimeResult({
     agent: "test",
     agentSource: "user",
     task: "task",
   });
+  result.messages.push(
+    makeToolCallMessage("subagent", { agent: "build", task: "compile" }),
+  );
   const emitUpdate = makeEmitUpdate(result, undefined, makeSubagentDetails);
-
-  // First set up initial tool activity via a tool call message
-  result.messages.push(makeToolCallMessage("bash", { command: "ls" }));
-  emitUpdate();
-
-  // Store the initial activity
-  const initialActivity = result.progress?.activeToolActivity;
-  expect(initialActivity).toBeDefined();
-
-  // Send toolResultCompleted without new toolActivity
-  emitUpdate({ toolResultCompleted: true });
-
-  // Activity should be preserved
-  expect(result.progress?.activeToolActivity).toEqual(initialActivity);
-  expect(result.progress?.toolResultCompleted).toBe(true);
-});
-
-test("makeEmitUpdate handles toolResultCompleted when renderToolActivity returns undefined", () => {
-  const result = makeRuntimeResult({
-    agent: "test",
-    agentSource: "user",
-    task: "task",
+  emitUpdate({
+    toolCallId: "tc-1",
+    toolActivity: {
+      toolName: "subagent",
+      inputSummary: "subagent",
+      child: { toolName: "bash", inputSummary: "bash: make build" },
+    },
   });
-  const emitUpdate = makeEmitUpdate(result, undefined, makeSubagentDetails);
+  expect(result.progress?.activityText).toBe(
+    "subagent: build - bash: make build",
+  );
 
-  // Set up initial state with activity
-  result.messages.push(makeToolCallMessage("bash", { command: "ls" }));
+  // The nested child finished with its tool, so its activity no longer applies.
+  result.messages.push(toolResultMessage());
   emitUpdate();
 
-  // Manually set progress to have activity
-  result.progress = {
-    activityText: "test activity",
-    activeToolActivity: { toolName: "test" },
-    toolCalls: [],
-  };
-
-  // Send toolResultCompleted
-  emitUpdate({ toolResultCompleted: true });
-
-  // Should preserve the activity
-  expect(result.progress?.activeToolActivity).toBeDefined();
+  expect(result.progress?.activeToolActivity).toEqual({
+    toolName: "subagent",
+    inputSummary: "subagent: build",
+  });
+  expect(result.progress?.activityText).toBe("subagent: build");
 });
+
+test.each([
+  {
+    order: "before a subagent",
+    calls: [
+      makeToolCallMessage("bash", { command: "make test" }, "updated"),
+      makeToolCallMessage("subagent", { agent: "build", task: "x" }, "other"),
+    ],
+  },
+  {
+    order: "after a subagent",
+    calls: [
+      makeToolCallMessage("subagent", { agent: "build", task: "x" }, "other"),
+      makeToolCallMessage("bash", { command: "make test" }, "updated"),
+    ],
+  },
+  {
+    order: "before another bash call",
+    calls: [
+      makeToolCallMessage("bash", { command: "make test" }, "updated"),
+      makeToolCallMessage("bash", { command: "make lint" }, "other"),
+    ],
+  },
+  {
+    order: "after an earlier turn that used the same id",
+    calls: [
+      makeToolCallMessage("bash", { command: "make lint" }, "updated"),
+      makeToolCallMessage("bash", { command: "make test" }, "updated"),
+    ],
+  },
+])(
+  "makeEmitUpdate shows the updated call's own summary when bash runs $order",
+  ({ calls }) => {
+    const result: RuntimeResult = {
+      ...makeSingleResult(),
+      messages: [...calls],
+    };
+    const emitUpdate = makeEmitUpdate(result, undefined, makeSubagentDetails);
+
+    // Real bash updates carry output alone, so the parser summarizes them with
+    // the bare tool name.
+    emitUpdate({
+      toolCallId: "updated",
+      toolActivity: { toolName: "bash", inputSummary: "bash" },
+    });
+
+    expect(result.progress?.activityText).toBe("bash: make test");
+  },
+);
 
 test("makeEmitUpdate merges toolActivity with different toolName as replacement", () => {
   const result = makeRuntimeResult({
@@ -365,6 +369,7 @@ test("makeEmitUpdate merges toolActivity with different toolName as replacement"
 
   // Send update with different tool name (read)
   emitUpdate({
+    toolCallId: "tc-1",
     toolActivity: { toolName: "read", inputSummary: "read: file.ts" },
   });
 
@@ -399,6 +404,7 @@ test("makeEmitUpdate merges toolActivity with same toolName preserving richer in
 
   // Send update with same tool name but bare toolName fallback
   emitUpdate({
+    toolCallId: "tc-1",
     toolActivity: { toolName: "subagent", inputSummary: "subagent" },
   });
 
@@ -418,6 +424,7 @@ test("makeEmitUpdate merges toolActivity preserving instanceName when incoming h
 
   // First call with toolActivity that has instanceName
   emitUpdate({
+    toolCallId: "tc-1",
     toolActivity: {
       toolName: "subagent",
       inputSummary: "subagent: builder",
@@ -429,6 +436,7 @@ test("makeEmitUpdate merges toolActivity preserving instanceName when incoming h
 
   // Second call with same toolName but no instanceName
   emitUpdate({
+    toolCallId: "tc-1",
     toolActivity: { toolName: "subagent", inputSummary: "subagent: builder" },
   });
 
@@ -457,6 +465,7 @@ test("makeEmitUpdate merges toolActivity with incoming instanceName", () => {
 
   // Send update with different instanceName
   emitUpdate({
+    toolCallId: "tc-1",
     toolActivity: {
       toolName: "subagent",
       inputSummary: "subagent: builder",
@@ -480,6 +489,7 @@ test("makeEmitUpdate merges toolActivity preserving child when incoming has none
 
   // First call with toolActivity that has child
   emitUpdate({
+    toolCallId: "tc-1",
     toolActivity: {
       toolName: "subagent",
       inputSummary: "subagent: builder",
@@ -494,43 +504,13 @@ test("makeEmitUpdate merges toolActivity preserving child when incoming has none
 
   // Second call with same toolName but no child
   emitUpdate({
+    toolCallId: "tc-1",
     toolActivity: { toolName: "subagent", inputSummary: "subagent: builder" },
   });
 
   // Child from incoming is undefined, so merge uses undefined
   // (the spread operator overwrites with undefined)
   expect(result.progress?.activeToolActivity?.child).toBeUndefined();
-});
-
-test("makeEmitUpdate preserves existing child through toolResultCompleted restore when incoming omits child", () => {
-  const result = makeRuntimeResult({
-    agent: "test",
-    agentSource: "user",
-    task: "task",
-  });
-  result.messages = [];
-  const emitUpdate = makeEmitUpdate(result, undefined, makeSubagentDetails);
-
-  emitUpdate({
-    toolActivity: {
-      toolName: "subagent",
-      inputSummary: "subagent: builder",
-      child: { toolName: "bash", inputSummary: "bash: ls" },
-    },
-  });
-  expect(result.progress?.activeToolActivity?.child).toBeDefined();
-
-  // Restore path merges against the stored activity, so the stored child
-  // survives an incoming update that omits it.
-  emitUpdate({
-    toolResultCompleted: true,
-    toolActivity: { toolName: "subagent", inputSummary: "subagent: builder" },
-  });
-
-  expect(result.progress?.activeToolActivity?.child).toEqual({
-    toolName: "bash",
-    inputSummary: "bash: ls",
-  });
 });
 
 test("makeEmitUpdate merges toolActivity with incoming child", () => {
@@ -552,6 +532,7 @@ test("makeEmitUpdate merges toolActivity with incoming child", () => {
 
   // Send update with child
   emitUpdate({
+    toolCallId: "tc-1",
     toolActivity: {
       toolName: "subagent",
       inputSummary: "subagent: builder",
@@ -575,6 +556,7 @@ test("makeEmitUpdate replaces child when child tool names differ", () => {
   const emitUpdate = makeEmitUpdate(result, undefined, makeSubagentDetails);
 
   emitUpdate({
+    toolCallId: "tc-1",
     toolActivity: {
       toolName: "subagent",
       inputSummary: "subagent: builder",
@@ -582,10 +564,14 @@ test("makeEmitUpdate replaces child when child tool names differ", () => {
     },
   });
 
-  // toolResultCompleted restores the stored activity before the merge, so
-  // the incoming child with a different tool name replaces the nested one.
+  expect(result.progress?.activeToolActivity?.child).toEqual({
+    toolName: "read",
+    inputSummary: "read: file.ts",
+  });
+
+  // The second update's child replaces the earlier nested activity.
   emitUpdate({
-    toolResultCompleted: true,
+    toolCallId: "tc-1",
     toolActivity: {
       toolName: "subagent",
       inputSummary: "subagent: builder",
@@ -596,46 +582,6 @@ test("makeEmitUpdate replaces child when child tool names differ", () => {
   expect(result.progress?.activeToolActivity?.child).toEqual({
     toolName: "bash",
     inputSummary: "bash: ls",
-  });
-});
-
-test("makeEmitUpdate deep-merges child activity when child tool names match", () => {
-  const result = makeRuntimeResult({
-    agent: "test",
-    agentSource: "user",
-    task: "task",
-  });
-  const emitUpdate = makeEmitUpdate(result, undefined, makeSubagentDetails);
-
-  emitUpdate({
-    toolActivity: {
-      toolName: "subagent",
-      inputSummary: "subagent: builder",
-      child: {
-        toolName: "bash",
-        inputSummary: "bash: ls",
-        instanceName: "kept-instance",
-        ordinal: 3,
-      },
-    },
-  });
-
-  // Matching child tool names merge recursively: richer incoming summary
-  // wins while existing instanceName and ordinal survive.
-  emitUpdate({
-    toolResultCompleted: true,
-    toolActivity: {
-      toolName: "subagent",
-      inputSummary: "subagent: builder",
-      child: { toolName: "bash", inputSummary: "bash: ls -la" },
-    },
-  });
-
-  expect(result.progress?.activeToolActivity?.child).toEqual({
-    toolName: "bash",
-    inputSummary: "bash: ls -la",
-    instanceName: "kept-instance",
-    ordinal: 3,
   });
 });
 
@@ -656,6 +602,7 @@ test("makeEmitUpdate handles empty activityText from renderToolActivity", () => 
 
   // Send update with empty tool name
   emitUpdate({
+    toolCallId: "tc-1",
     toolActivity: { toolName: "" },
   });
 
@@ -825,21 +772,6 @@ test("makeEmitUpdate sanitizes sensitive preview in deriveStreamingProgress", ()
   expect(result.progress?.toolCalls[0]?.preview).toBe("read");
 });
 
-test("makeEmitUpdate handles toolResultCompleted with undefined activeToolActivity", () => {
-  const result = makeRuntimeResult({
-    agent: "test",
-    agentSource: "user",
-    task: "task",
-  });
-  const emitUpdate = makeEmitUpdate(result, undefined, makeSubagentDetails);
-
-  // No initial progress set
-  emitUpdate({ toolResultCompleted: true });
-
-  // Should not throw and should set toolResultCompleted
-  expect(result.progress?.toolResultCompleted).toBe(true);
-});
-
 test("nested activity triggers onUpdate without appending messages", async () => {
   const updates: { text: string; messageCount: number }[] = [];
   const { cwd } = await setupTest({
@@ -936,7 +868,34 @@ test("child tool events replace nested activity in subsequent updates", async ()
   const { cwd } = await setupTest({
     piScript: `#!/bin/sh
 printf '%s\n' ${shellQuote(makeSubagentToolUpdateLine("Grandchild working"))}
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","id":"tc-1","name":"bash","arguments":{"command":"ls"}}],"api":"fake","provider":"fake","model":"fake","usage":{"input":1,"output":1,"cacheRead":0,"cacheWrite":0,"totalTokens":2,"cost":{"total":0}},"stopReason":"stop","timestamp":0}}'
+${emitMessageEnd({
+  role: "assistant",
+  content: [
+    {
+      type: "toolCall",
+      id: "tc-1",
+      name: "bash",
+      arguments: {
+        command: "ls",
+      },
+    },
+  ],
+  api: "fake",
+  provider: "fake",
+  model: "fake",
+  usage: {
+    input: 1,
+    output: 1,
+    cacheRead: 0,
+    cacheWrite: 0,
+    totalTokens: 2,
+    cost: {
+      total: 0,
+    },
+  },
+  stopReason: "stop",
+  timestamp: 0,
+})}
 ${emitAgentEnd([])}
 exit 0
 `,
@@ -961,7 +920,7 @@ exit 0
   expect(toolIdx).toBeGreaterThan(nestedIdx);
 });
 
-test("makeEmitUpdate handles toolResultCompleted without toolActivity", async () => {
+test("runSingleAgent completes a child without tool activity", async () => {
   const { cwd } = await setupTest({
     piScript: `#!/bin/sh
 ${emitMessageEnd(makeAssistantMessage("done"))}
@@ -998,28 +957,6 @@ test("makeEmitUpdate handles onUpdate callback being undefined", () => {
   expect(() => emitUpdate()).not.toThrow();
 });
 
-test("makeEmitUpdate handles toolResultCompleted with renderedText returning empty string", () => {
-  const result = makeRuntimeResult({
-    agent: "test",
-    agentSource: "user",
-    task: "task",
-  });
-  const emitUpdate = makeEmitUpdate(result, undefined, makeSubagentDetails);
-
-  // Set up progress with activeToolActivity that renders to empty string
-  result.progress = {
-    toolCalls: [],
-    activeToolActivity: { toolName: "" },
-    activityText: "old text",
-  };
-
-  emitUpdate({ toolResultCompleted: true });
-
-  // renderToolActivity returns empty string for empty toolName
-  // which is not undefined, so activityText is set to empty string
-  expect(result.progress?.activityText).toBe("");
-});
-
 test("makeEmitUpdate handles merge with incoming inputSummary equal to toolName", () => {
   const result = makeRuntimeResult({
     agent: "test",
@@ -1036,10 +973,8 @@ test("makeEmitUpdate handles merge with incoming inputSummary equal to toolName"
   expect(result.progress?.activeToolActivity?.inputSummary).toBeDefined();
 
   // Send update with inputSummary equal to toolName (bare fallback)
-  // The merge logic: preferIncoming = incomingSummary && incomingSummary !== toolName
-  // Since incomingSummary === toolName, preferIncoming is false
-  // So it keeps the existing inputSummary
   emitUpdate({
+    toolCallId: "tc-1",
     toolActivity: { toolName: "bash", inputSummary: "bash" },
   });
 
@@ -1062,10 +997,8 @@ test("makeEmitUpdate handles merge with empty incoming inputSummary", () => {
   const initialSummary = result.progress?.activeToolActivity?.inputSummary;
 
   // Send update with empty inputSummary
-  // The merge logic: preferIncoming = incomingSummary && incomingSummary !== toolName
-  // Since incomingSummary is empty string (falsy), preferIncoming is false
-  // So it keeps the existing inputSummary
   emitUpdate({
+    toolCallId: "tc-1",
     toolActivity: { toolName: "bash", inputSummary: "" },
   });
 
@@ -1133,6 +1066,7 @@ test.each([
     makeDetails,
   );
   emit({
+    toolCallId: "tc-1",
     toolActivity: {
       toolName: "bash",
       inputSummary: row.inputSummary,
@@ -1189,6 +1123,7 @@ test("makeEmitUpdate merge preserves instanceName and child from incoming activi
     makeDetails,
   );
   emit({
+    toolCallId: "tc-1",
     toolActivity: {
       toolName: "subagent",
       inputSummary: "coder",
@@ -1225,6 +1160,7 @@ describe("ToolActivity ordinal merge preservation", () => {
     result.messages = [];
     const emitUpdate = makeEmitUpdate(result, undefined, makeSubagentDetails);
     emitUpdate({
+      toolCallId: "tc-1",
       toolActivity: {
         toolName: "subagent",
         inputSummary: "subagent: build",
@@ -1247,6 +1183,7 @@ describe("ToolActivity ordinal merge preservation", () => {
     result.messages = [];
     const emitUpdate = makeEmitUpdate(result, undefined, makeSubagentDetails);
     emitUpdate({
+      toolCallId: "tc-1",
       toolActivity: {
         toolName: "subagent",
         inputSummary: "outer",
@@ -1257,34 +1194,6 @@ describe("ToolActivity ordinal merge preservation", () => {
     });
     expect(result.progress?.activeToolActivity?.ordinal).toBe(2);
     expect(result.progress?.activeToolActivity?.child?.inputSummary).toBe("ls");
-  });
-
-  test("preserves existing ordinal when incoming activity omits one", () => {
-    const result = makeRuntimeResult({
-      agent: "test",
-      agentSource: "user",
-      task: "task",
-    });
-    result.messages = [];
-    const emitUpdate = makeEmitUpdate(result, undefined, makeSubagentDetails);
-    emitUpdate({
-      toolActivity: {
-        toolName: "subagent",
-        inputSummary: "outer",
-        ordinal: 2,
-      },
-    });
-    emitUpdate({
-      toolResultCompleted: true,
-      toolActivity: {
-        toolName: "subagent",
-        inputSummary: "outer refined",
-      },
-    });
-    expect(result.progress?.activeToolActivity?.ordinal).toBe(2);
-    expect(result.progress?.activeToolActivity?.inputSummary).toBe(
-      "outer refined",
-    );
   });
 });
 
@@ -1526,30 +1435,7 @@ test("emits an empty activityText verbatim instead of the running fallback", () 
   expect(texts).not.toContain("(running...)");
 });
 
-describe("applyActivityUpdates clears stale activityText when rendering yields undefined", () => {
-  test("clears activityText when toolResultCompleted restores an unrenderable activity", () => {
-    const result = makeRuntimeResult({
-      agent: "test",
-      agentSource: "user",
-      task: "task",
-    });
-    result.messages = [makeToolCallMessage("bash", { command: "ls" })];
-    result.progress = {
-      toolCalls: [],
-      activityText: "stale text",
-      activeToolActivity: { toolName: "unrenderable" },
-    };
-    const emitUpdate = makeEmitUpdate(result, undefined, makeSubagentDetails);
-
-    emitUpdate({ toolResultCompleted: true });
-
-    expect(result.progress?.toolResultCompleted).toBe(true);
-    expect(result.progress?.activeToolActivity).toEqual({
-      toolName: "unrenderable",
-    });
-    expect(result.progress).not.toHaveProperty("activityText");
-  });
-
+describe("makeEmitUpdate clears stale activityText when rendering yields undefined", () => {
   test("clears activityText when a merged tool activity cannot be rendered", () => {
     const result = makeRuntimeResult({
       agent: "test",
@@ -1560,6 +1446,7 @@ describe("applyActivityUpdates clears stale activityText when rendering yields u
     const emitUpdate = makeEmitUpdate(result, undefined, makeSubagentDetails);
 
     emitUpdate({
+      toolCallId: "tc-1",
       toolActivity: {
         toolName: "unrenderable",
         inputSummary: "unrenderable: x",

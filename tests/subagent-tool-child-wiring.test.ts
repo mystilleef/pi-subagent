@@ -3,7 +3,10 @@ import * as fs from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { TextContent } from "@earendil-works/pi-ai";
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type {
+  AgentSessionEvent,
+  ExtensionContext,
+} from "@earendil-works/pi-coding-agent";
 import { DefaultResourceLoader } from "@earendil-works/pi-coding-agent";
 import { resolvePackageExtensionPath } from "../src/child/process-utils.js";
 import { SUBAGENT_RESULT_CONTRACT } from "../src/child/prompt-contract.js";
@@ -24,6 +27,7 @@ import {
   CAPTURE_PI_ARGS_SH,
   emitAgentEnd,
   emitDoneWithComplete,
+  emitMessageEnd,
   flagValues,
   getSubagentTool,
   installFakePi,
@@ -33,6 +37,7 @@ import {
   registryFixture,
   requestIdOf,
   runTool,
+  serializeChildRecord,
   setupFakePi,
   setupHooks,
   setupTest,
@@ -42,6 +47,11 @@ import {
 } from "./helpers.js";
 
 setupHooks();
+
+const PI_EVENT_TYPES = {
+  messageEnd: "message_end",
+  toolExecutionUpdate: "tool_execution_update",
+} satisfies Record<string, AgentSessionEvent["type"]>;
 
 async function createAgentWithExtensions(
   agentDir: string,
@@ -70,7 +80,21 @@ test("subagent tool captures pi output including usage and model", async () => {
   await installFakePi(
     binDir,
     `#!/bin/sh
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Outcome: hello"},{"type":"toolCall","id":"tc-complete","name":"complete","arguments":{"outcome":"Success","status":"success"}}],"provider":"openai","model":"gpt-4o-mini","usage":{"input":10,"output":20,"totalTokens":30,"cost":{"total":0.001}}}}'
+${emitMessageEnd({
+  role: "assistant",
+  content: [
+    { type: "text", text: "Outcome: hello" },
+    {
+      type: "toolCall",
+      id: "tc-complete",
+      name: "complete",
+      arguments: { outcome: "Success", status: "success" },
+    },
+  ],
+  provider: "openai",
+  model: "gpt-4o-mini",
+  usage: { input: 10, output: 20, totalTokens: 30, cost: { total: 0.001 } },
+})}
 ${emitAgentEnd()}
 exit 0
 `,
@@ -116,14 +140,14 @@ description: Think agent
 Prompt`,
   );
   const finalOutput = "Outcome: failed with thinking";
-  const messageEnd = JSON.stringify({
+  const messageEnd = serializeChildRecord({
     type: "message_end",
     message: {
       role: "assistant",
       content: [{ type: "text", text: finalOutput }],
     },
   });
-  const toolResultEnd = JSON.stringify({
+  const toolResultMessageEnd = serializeChildRecord({
     type: "message_end",
     message: { role: "toolResult", content: [], isError: true },
   });
@@ -131,7 +155,7 @@ Prompt`,
     binDir,
     `#!/bin/sh
 printf '%s\n' ${shellQuote(messageEnd)}
-printf '%s\n' ${shellQuote(toolResultEnd)}
+printf '%s\n' ${shellQuote(toolResultMessageEnd)}
 ${emitAgentEnd()}
 exit 0
 `,
@@ -199,7 +223,7 @@ No-sampling agent prompt`,
     `#!/bin/sh
 ${CAPTURE_PI_ARGS_SH}
 printf '%s\\n' "$PI_SAMPLING_PARAMS" > env_sampling.txt
-printf '%s\\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"},{"type":"toolCall","id":"tc-complete","name":"complete","arguments":{"outcome":"Success","status":"success"}}],"usage":{"input":1,"output":1,"totalTokens":2,"cost":{"total":0}}}}'
+${emitDoneWithComplete()}
 ${emitAgentEnd()}
 exit 0
 `,
@@ -411,7 +435,7 @@ No-sampling agent prompt`,
     binDir,
     `#!/bin/sh
 printf '%s\\n' "$PI_SAMPLING_PARAMS" > env_sampling.txt
-printf '%s\\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"},{"type":"toolCall","id":"tc-complete","name":"complete","arguments":{"outcome":"Success","status":"success"}}],"usage":{"input":1,"output":1,"totalTokens":2,"cost":{"total":0}}}}'
+${emitDoneWithComplete()}
 ${emitAgentEnd()}
 exit 0
 `,
@@ -478,7 +502,7 @@ Full feature prompt.`,
     binDir,
     `#!/bin/sh
 ${CAPTURE_PI_ARGS_SH}
-printf '%s\\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"},{"type":"toolCall","id":"tc-complete","name":"complete","arguments":{"outcome":"Success","status":"success"}}],"usage":{"input":1,"output":1,"totalTokens":2,"cost":{"total":0}}}}'
+${emitDoneWithComplete()}
 ${emitAgentEnd()}
 exit 0
 `,
@@ -591,7 +615,7 @@ No skills prompt.`,
     binDir,
     `#!/bin/sh
 ${CAPTURE_PI_ARGS_SH}
-printf '%s\\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"},{"type":"toolCall","id":"tc-complete","name":"complete","arguments":{"outcome":"Success","status":"success"}}],"usage":{"input":1,"output":1,"totalTokens":2,"cost":{"total":0}}}}'
+${emitDoneWithComplete()}
 ${emitAgentEnd()}
 exit 0
 `,
@@ -698,7 +722,7 @@ test("tool path named extensions resolves and passes to child with first-seen or
     sendMessage: (msg) => sentMessages.push(msg),
     piScript: `#!/bin/sh
 ${CAPTURE_PI_ARGS_SH}
-printf '%s\\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"},{"type":"toolCall","id":"tc-complete","name":"complete","arguments":{"outcome":"Success","status":"success"}}],"usage":{"input":1,"output":1,"totalTokens":2,"cost":{"total":0}}}}'
+${emitDoneWithComplete()}
 ${emitAgentEnd([])}
 exit 0
 `,
@@ -1062,7 +1086,7 @@ async function runGrandchild(toolCallId: string, task: string) {
     (partial) => {
       process.stdout.write(
         JSON.stringify({
-          type: "tool_execution_update",
+          type: ${JSON.stringify(PI_EVENT_TYPES.toolExecutionUpdate)},
           toolCallId,
           toolName: "subagent",
           args: { agent: "hang", task },
@@ -1074,7 +1098,7 @@ async function runGrandchild(toolCallId: string, task: string) {
   const toolResult = formatSubagentToolResult("hang", res);
   process.stdout.write(
     JSON.stringify({
-      type: "message_end",
+      type: ${JSON.stringify(PI_EVENT_TYPES.messageEnd)},
       message: {
         role: "toolResult",
         toolCallId,
@@ -1097,13 +1121,51 @@ await runGrandchild("gc-2", "second grandchild");
     binDir,
     `#!/bin/sh
 if [ "$PI_SUBAGENT_DEPTH" = "1" ]; then
-  printf '%s\\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"spawning children"}],"usage":{"input":11,"output":4,"cacheRead":0,"cacheWrite":0,"totalTokens":15,"cost":{"total":0.03}}}}'
+  ${emitMessageEnd({ role: "assistant", content: [{ type: "text", text: "spawning children" }], usage: { input: 11, output: 4, cacheRead: 0, cacheWrite: 0, totalTokens: 15, cost: { total: 0.03 } } })}
   ${shellQuote(process.execPath)} run ${shellQuote(childRunnerPath)}
-  printf '%s\\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"all done"},{"type":"toolCall","id":"tc-complete","name":"complete","arguments":{"outcome":"Success","status":"success"}}],"usage":{"input":9,"output":6,"cacheRead":0,"cacheWrite":0,"totalTokens":15,"cost":{"total":0.02}}}}'
+  ${emitMessageEnd({
+    role: "assistant",
+    content: [
+      { type: "text", text: "all done" },
+      {
+        type: "toolCall",
+        id: "tc-complete",
+        name: "complete",
+        arguments: { outcome: "Success", status: "success" },
+      },
+    ],
+    usage: {
+      input: 9,
+      output: 6,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 15,
+      cost: { total: 0.02 },
+    },
+  })}
   ${emitAgentEnd()}
   exit 0
 fi
-printf '%s\\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"leaf done"},{"type":"toolCall","id":"tc-complete","name":"complete","arguments":{"outcome":"Success","status":"success"}}],"usage":{"input":7,"output":3,"cacheRead":0,"cacheWrite":0,"totalTokens":10,"cost":{"total":0.01}}}}'
+${emitMessageEnd({
+  role: "assistant",
+  content: [
+    { type: "text", text: "leaf done" },
+    {
+      type: "toolCall",
+      id: "tc-complete",
+      name: "complete",
+      arguments: { outcome: "Success", status: "success" },
+    },
+  ],
+  usage: {
+    input: 7,
+    output: 3,
+    cacheRead: 0,
+    cacheWrite: 0,
+    totalTokens: 10,
+    cost: { total: 0.01 },
+  },
+})}
 ${emitAgentEnd()}
 exit 0
 `,
@@ -1153,7 +1215,7 @@ exit 0
   expect(rollup?.usage.cost).toBeCloseTo(0.07, 10);
 });
 
-test("tool_result_end and agent_end message replay deliver subagent usageTrees idempotently without expanding debug fields", async () => {
+test("tool-result message_end delivers subagent usageTree once despite agent_end replay without expanding debug fields", async () => {
   const sentMessages: SendMessageArg[] = [];
   const { binDir, cwd } = await setupFakePi();
   const grandchildTree: UsageInstanceNode = {
@@ -1231,8 +1293,8 @@ test("tool_result_end and agent_end message replay deliver subagent usageTrees i
   await installFakePi(
     binDir,
     `#!/bin/sh
-printf '%s\\n' ${shellQuote(JSON.stringify({ type: "tool_result_end", message: toolResultMsg }))}
-printf '%s\\n' ${shellQuote(JSON.stringify({ type: "message_end", message: finalAssistantMsg }))}
+${emitMessageEnd(toolResultMsg)}
+${emitMessageEnd(finalAssistantMsg)}
 ${emitAgentEnd([toolResultMsg, finalAssistantMsg])}
 exit 0
 `,
@@ -1254,7 +1316,8 @@ exit 0
   const details = result.details as SubagentDetails;
   const selfResult = details.results[0];
   expect(selfResult?.usage.input).toBe(8);
-  expect(selfResult?.messages).toBeDefined();
+  expect(selfResult?.usage.turns).toBe(1);
+  expect(selfResult?.messages).toHaveLength(2);
 
   const tree = details.usageTree;
   expect(tree?.children).toHaveLength(1);

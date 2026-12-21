@@ -451,7 +451,6 @@ export async function runSingleAgent(
     result: initRuntimeResult(agentName, agent.source, task, modelDisplay),
     runtimeLimits,
     wasAborted: false,
-    currentRunStart: 0,
   };
   if (thinkingWarning) state.result.thinkingWarning = thinkingWarning;
   const tmpPrompt = promptSetup.tmpPrompt;

@@ -65,28 +65,6 @@ describe("progress state", () => {
       expect(result.activeToolActivity?.inputSummary).toBe("echo hello");
     });
 
-    test("progress with toolResultCompleted sets flag in state", () => {
-      const details: SubagentDetails = {
-        mode: "single",
-        agentScope: "user",
-        projectAgentsDir: null,
-        results: [
-          makeSingleResult({
-            agent: "test",
-            agentSource: "user",
-            messages: [],
-            progress: {
-              toolCalls: [],
-              toolResultCompleted: true,
-            },
-          }),
-        ],
-      };
-      const seen = new Set<string>();
-      const result = extractProgressFromDetails(details, seen);
-      expect(result.toolResultCompleted).toBe(true);
-    });
-
     test("progress with lastToolPreview but no toolCalls sets lastToolPreview via fallback", () => {
       const details: SubagentDetails = {
         mode: "single",
@@ -621,29 +599,6 @@ describe("extractProgressFromExistingProgress", () => {
       const seen = new Set<string>();
       const result = extractProgressFromDetails(details, seen);
       expect(result.activeToolActivity).toBeUndefined();
-    });
-  });
-
-  describe("toolResultCompleted flag", () => {
-    test("progress without toolResultCompleted does not set flag", () => {
-      const details: SubagentDetails = {
-        mode: "single",
-        agentScope: "user",
-        projectAgentsDir: null,
-        results: [
-          makeSingleResult({
-            agent: "test",
-            agentSource: "user",
-            messages: [],
-            progress: {
-              toolCalls: [],
-            },
-          }),
-        ],
-      };
-      const seen = new Set<string>();
-      const result = extractProgressFromDetails(details, seen);
-      expect(result.toolResultCompleted).toBeUndefined();
     });
   });
 });
@@ -1944,7 +1899,7 @@ test("extractProgressFromDetails skips non-object entries in derived toolCalls",
   expect(result.lastToolPreview).toBe("bash: ls");
 });
 
-test("extractProgressFromDetails handles toolResultCompleted and activeToolActivity in progress", () => {
+test("extractProgressFromDetails handles activeToolActivity in progress", () => {
   const details: SubagentDetails = {
     mode: "single",
     agentScope: "both",
@@ -1970,7 +1925,6 @@ test("extractProgressFromDetails handles toolResultCompleted and activeToolActiv
           toolCalls: [],
           activityText: "bash: running",
           lastToolPreview: "bash: running",
-          toolResultCompleted: true,
           activeToolActivity: {
             toolName: "bash",
             inputSummary: "bash: running",
@@ -1983,7 +1937,6 @@ test("extractProgressFromDetails handles toolResultCompleted and activeToolActiv
   const result = extractProgressFromDetails(details, seen);
   expect(result.activityText).toBe("bash: running");
   expect(result.lastToolPreview).toBe("bash: running");
-  expect(result.toolResultCompleted).toBe(true);
   expect(result.activeToolActivity).toEqual({
     toolName: "bash",
     inputSummary: "bash: running",
@@ -2105,22 +2058,6 @@ test("extractProgressFromDetails non-string activityText with valid tool calls i
   expect(result.newToolCallIds).toEqual(["tc-1"]);
 });
 
-test("extractProgressFromDetails progress with only toolResultCompleted sets completion flag", () => {
-  const details = makeDetails([]);
-  const firstResult = details.results[0];
-  if (!firstResult) throw new Error("missing result");
-  firstResult.progress = {
-    toolCalls: [],
-    toolResultCompleted: true,
-  };
-  const seen = new Set<string>();
-  const result = extractProgressFromDetails(details, seen);
-  expect(result.toolResultCompleted).toBe(true);
-  expect(result.activityText).toBeUndefined();
-  expect(result.lastToolPreview).toBeUndefined();
-  expect(result.newToolCallIds).toEqual([]);
-});
-
 test("extractProgressFromDetails multiple results with mixed progress and messages", () => {
   const details: SubagentDetails = {
     mode: "single",
@@ -2232,7 +2169,6 @@ test("extractProgressFromDetails valid progress populates all derived fields", (
       child: { toolName: "bash", inputSummary: "bash: build" },
     },
     lastToolPreview: "read: output.log",
-    toolResultCompleted: true,
   };
   const seen = new Set<string>();
   const result = extractProgressFromDetails(details, seen);
@@ -2244,7 +2180,6 @@ test("extractProgressFromDetails valid progress populates all derived fields", (
   });
   expect(result.lastToolPreview).toBe("read: output.log");
   expect(result.progressLastToolPreview).toBe("read: output.log");
-  expect(result.toolResultCompleted).toBe(true);
   expect(result.newToolCallIds).toEqual(["tc-1", "tc-2"]);
   expect([...seen]).toEqual(["tc-1", "tc-2"]);
 });

@@ -33,7 +33,6 @@ export interface StreamingProgress {
   activeToolActivity?: ToolActivity | undefined;
   toolCalls: StreamingProgressToolCall[];
   lastToolPreview?: string | undefined;
-  toolResultCompleted?: boolean | undefined;
 }
 
 export interface SingleResult {
