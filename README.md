@@ -419,8 +419,9 @@ or Tailscale network) and forward the envelope to the mobile app:
 - `PI_SUBAGENT_MAX_DEPTH`: max nested subagent depth. Default: `5`.
   Values above `10` clamp to the internal ceiling `10`; deeper nesting
   increases cost, latency, and runaway delegation risk.
-- `PI_SUBAGENT_AGENT_END_GRACE_MS`: child process grace period after
-  `agent_end` before forced termination. Default: `250`.
+- `PI_SUBAGENT_AGENT_END_GRACE_MS`: child process grace period before
+  forced termination, once the agent finishes and Pi plans no retry or
+  compaction. Default: `250`.
 - `PI_SUBAGENT_MAX_STDERR_BYTES`: max captured child `stderr` bytes.
   Default: `10000`.
 - `PI_SUBAGENT_MAX_OUTPUT_BYTES`: max returned output bytes. Default:

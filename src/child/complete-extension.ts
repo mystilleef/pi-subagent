@@ -51,9 +51,8 @@ const COMPLETE_REMINDER =
  * Reminds the model once when it ends with a text response but never calls
  * `complete`; a second omission fails the run in the parent.
  *
- * Uses `turn_end` because it continues the same agent run. Continuing from
- * `agent_before_settle` starts a new run after `agent_end`, which triggers the
- * parent's graceful termination and drops the original response.
+ * Uses `turn_end` because it continues the same agent run, while
+ * `agent_before_settle` starts a separate one.
  */
 function registerCompleteReminder(pi: ExtensionAPI): void {
   let isSettled = false;

@@ -105,6 +105,29 @@ describe("runtime finalOutput construction invariants", () => {
     expect(result.errorMessage).toBe("provider error");
   });
 
+  test.each([
+    { action: "clears", stopReason: "stop", expected: undefined },
+    { action: "clears", stopReason: "toolUse", expected: undefined },
+    { action: "keeps", stopReason: "error", expected: "provider error" },
+    { action: "keeps", stopReason: "aborted", expected: "provider error" },
+  ])(
+    "addMessageToResult $action a provider error when a $stopReason response follows",
+    ({ stopReason, expected }) => {
+      const result = makeResult();
+      for (const message of [
+        { stopReason: "error", errorMessage: "provider error" },
+        { stopReason },
+      ]) {
+        addMessageToResult(result, {
+          role: "assistant",
+          content: [],
+          ...message,
+        } as unknown as Message);
+      }
+      expect(result.errorMessage).toBe(expected);
+    },
+  );
+
   test("rebuildResultFromMessages replaces stale finalOutput with newer assistant text", () => {
     const result = makeResult();
     addMessageToResult(result, makeTextMessage("stale"));

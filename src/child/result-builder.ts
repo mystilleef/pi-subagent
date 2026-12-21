@@ -71,7 +71,12 @@ export function addMessageToResult(result: RuntimeResult, msg: Message): void {
     accumulateUsage(result, msg);
     if (!result.model && msg.model) result.model = msg.model;
     if (msg.stopReason) result.stopReason = msg.stopReason;
-    if (msg.errorMessage) result.errorMessage = msg.errorMessage;
+    if (msg.errorMessage) {
+      result.errorMessage = msg.errorMessage;
+    } else if (msg.stopReason !== "error" && msg.stopReason !== "aborted") {
+      // A clean response means pi recovered from any earlier provider error.
+      delete result.errorMessage;
+    }
   }
 }
 

@@ -61,6 +61,7 @@ export {
   createDefaultFakeTheme,
   denyFsAccess,
   emitAgentEnd,
+  emitAgentSettled,
   emitMessageEnd,
   type FakeTheme,
   type FixtureHooks,

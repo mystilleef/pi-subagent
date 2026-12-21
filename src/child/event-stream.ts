@@ -14,6 +14,7 @@ import {
   parseChildEventLine,
   TOOL_EXECUTION_UPDATE_EVENT,
 } from "./child-events.js";
+import { getLatestOutcomeFromMessages } from "./complete-outcome.js";
 import { appendWithByteLimit } from "./process-utils.js";
 import {
   addMessageToResult,
@@ -30,6 +31,8 @@ export interface SubagentState {
   runtimeLimits: RuntimeLimits;
   spawnError?: Error;
   wasAborted: boolean;
+  /** Index in `result.messages` where the current agent run starts. */
+  currentRunStart: number;
   agentEndGraceTimer?: ReturnType<typeof setTimeout>;
   terminationPromise?: Promise<unknown>;
 }
@@ -58,6 +61,18 @@ export function clearGraceTimer(state: SubagentState): void {
   if (!state.agentEndGraceTimer) return;
   clearTimeout(state.agentEndGraceTimer);
   delete state.agentEndGraceTimer;
+}
+
+function armGraceTimer(
+  state: SubagentState,
+  requestTermination: (reason: string) => Promise<unknown>,
+): void {
+  if (state.agentEndGraceTimer || state.terminationPromise) return;
+  state.agentEndGraceTimer = setTimeout(() => {
+    delete state.agentEndGraceTimer;
+    void requestTermination("agent_end_timeout");
+  }, state.runtimeLimits.agentEndGraceMs);
+  state.agentEndGraceTimer.unref?.();
 }
 
 function deliverChildUsageTree(
@@ -109,7 +124,12 @@ function handleAgentEndEvent(
 ): void {
   if (event.type !== "agent_end") return;
   if (Array.isArray(event.messages) && event.messages.length > 0) {
-    rebuildResultFromMessages(state.result, event.messages as Message[]);
+    // Each retry or overflow recovery starts another run, and a snapshot covers
+    // only its own run.
+    rebuildResultFromMessages(state.result, [
+      ...state.result.messages.slice(0, state.currentRunStart),
+      ...(event.messages as Message[]),
+    ]);
     for (const msg of event.messages) {
       deliverChildUsageTree(
         extractUsageTreeFromToolResultMessage(msg),
@@ -118,12 +138,20 @@ function handleAgentEndEvent(
     }
     emitUpdate();
   }
-  if (state.agentEndGraceTimer || state.terminationPromise) return;
-  state.agentEndGraceTimer = setTimeout(() => {
-    delete state.agentEndGraceTimer;
-    void requestTermination("agent_end_timeout");
-  }, state.runtimeLimits.agentEndGraceMs);
-  state.agentEndGraceTimer.unref?.();
+  state.currentRunStart = state.result.messages.length;
+  // Pi may still retry or compact after this event, so only a completion report
+  // ends the wait early; it spares finished children a pointless compaction.
+  if (getLatestOutcomeFromMessages(state.result.messages))
+    armGraceTimer(state, requestTermination);
+}
+
+function handleAgentSettledEvent(
+  event: ChildKnownEvent,
+  state: SubagentState,
+  requestTermination: (reason: string) => Promise<unknown>,
+): void {
+  if (event.type !== "agent_settled") return;
+  armGraceTimer(state, requestTermination);
 }
 
 function formatUnknownEventDiagnostic(
@@ -166,6 +194,7 @@ function processEventLine(
     requestTermination,
     onChildUsageTree,
   );
+  handleAgentSettledEvent(event, state, requestTermination);
 }
 
 export function setupChildProcess(

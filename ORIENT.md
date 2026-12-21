@@ -157,17 +157,21 @@
   payloads.
 - Remind a child once, from the `complete` extension's `turn_end` hook,
   when a text response ends the run without a valid `complete` call.
-  Never continue from `agent_before_settle`: the preceding `agent_end`
-  triggers graceful termination and rebuilds the result without the
-  original response. Drop text from the reminder reply, since the last
+  Prefer it over `agent_before_settle`, which starts a separate run.
+  Drop text from the reminder reply, since the last
   assistant text becomes the result.
-- Treat `agent_end` as graceful-termination trigger, not immediate
-  success. Route process shutdown through child termination helpers,
-  including tree escalation.
+- Treat `agent_settled` as graceful-termination trigger, not immediate
+  success; `agent_end` triggers it only once a valid `complete` report
+  exists. Pi may still retry or compact after `agent_end`, and
+  `willRetry` omits overflow recovery. Route process shutdown through
+  child termination helpers, including tree escalation.
+- Each retry or overflow recovery starts another agent run, and an
+  `agent_end` snapshot covers only its own run. Replace the current
+  run's messages (`currentRunStart`) and keep earlier runs.
 - Decide success once, in `finalizeResult` (`applyCompletionVerdict`).
   Cards, `/jobs`, usage, alerts, and the run queue read that verdict
   through `hasSubagentFailed` and progress status; never derive it
-  again. After the `agent_end` timeout adjusts the exit code, the first
+  again. After the `agent_end_timeout` termination adjusts the exit code, the first
   match decides every run not aborted:
   1. Spawn error or non-zero exit: failure with the existing message.
   2. Latest valid `complete` call reports `success`: success, recording
@@ -177,7 +181,7 @@
   4. Existing `errorMessage` or unresolved tool error: failure with the
      existing message.
   5. No valid `complete` call: failure.
-- An `agent_end` timeout exits `0` when the run produced output or an
+- An `agent_end_timeout` termination exits `0` when the run produced output or an
   outcome, else `1`. Spawn errors, `error` or `aborted` stop reasons,
   and an existing `errorMessage` skip that adjustment.
 - Settle the run queue once wherever a root job leaves the registry

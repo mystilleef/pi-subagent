@@ -20,6 +20,7 @@ import {
   CAPTURE_PI_ARGS_SH,
   createDefaultFakeTheme,
   emitAgentEnd,
+  emitAgentSettled,
   emitDoneWithComplete,
   emitMessageEnd,
   flagValues,
@@ -506,6 +507,7 @@ test("subagent tool preserves stopReason error after agent_end timeout", async (
 trap 'exit 0' TERM
 printf '%s\n' ${shellQuote(messageEnd)}
 ${emitAgentEnd()}
+${emitAgentSettled()}
 sleep 10 &
 wait $!
 `,
@@ -537,6 +539,7 @@ test("subagent tool fails agent_end timeout with tool-only transcript", async ()
 trap 'exit 0' TERM
 printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","name":"bash","id":"tc-1","arguments":{"command":"ls"}}]}}'
 ${emitAgentEnd()}
+${emitAgentSettled()}
 sleep 10 &
 wait $!
 `,

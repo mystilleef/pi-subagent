@@ -23,6 +23,7 @@ import { TOOL_RESULT_FAILED_MESSAGE } from "../src/shared/types.js";
 import {
   createAgentEndTimeoutScenarioRunner,
   emitAgentEnd,
+  emitAgentSettled,
   emitDoneWithComplete,
   emitMessageEnd,
   HANG_PI_SCRIPT,
@@ -315,6 +316,7 @@ test("runSingleAgent agent-end timeout with empty output returns exit code 1", a
     piScript: `#!/bin/sh
 trap 'exit 0' TERM
 ${emitAgentEnd([])}
+${emitAgentSettled()}
 sleep 10 &
 wait $!
 `,
@@ -343,6 +345,7 @@ trap 'exit 0' TERM
 ${emitMessageEnd(makeAssistantMessage("earlier done"))}
 ${emitMessageEnd(makeAssistantMessage("bash pwd", { content: [{ type: "toolCall", id: "tc-1", name: "bash", arguments: { command: "pwd" } }] }))}
 ${emitAgentEnd([])}
+${emitAgentSettled()}
 sleep 10 &
 wait $!
 `,
@@ -491,6 +494,78 @@ exit 0
     expect(result.usage.contextTokens).toBe(6);
     expect(result.stopReason).toBe("error");
     expect(result.errorMessage).toBe("final error");
+  });
+
+  describe("when pi continues after agent_end", () => {
+    const answer = makeAssistantMessage("the answer");
+    const overloaded = makeAssistantMessage("", {
+      content: [],
+      stopReason: "error",
+      errorMessage: "529 overloaded",
+    });
+    const report = makeAssistantMessage("", {
+      content: [
+        {
+          type: "toolCall",
+          id: "tc-1",
+          name: "complete",
+          arguments: { outcome: "Recovered", status: "success" },
+        },
+      ],
+      stopReason: "toolUse",
+    });
+    const failedRun = [
+      emitMessageEnd(answer),
+      emitMessageEnd(overloaded),
+      emitAgentEnd([answer, overloaded]),
+    ];
+
+    test("waits past the grace period and keeps earlier output and usage", async () => {
+      process.env.PI_SUBAGENT_AGENT_END_GRACE_MS = "1";
+      const result = await runSnapshotScript([
+        ...failedRun,
+        "sleep 0.05",
+        emitMessageEnd(report),
+        emitAgentEnd([report]),
+      ]);
+      expect(result.outcome).toBe("Recovered");
+      expect(result.errorMessage).toBeUndefined();
+      expect(result.finalOutput).toBe("the answer");
+      expect(result.messages).toEqual([
+        answer,
+        overloaded,
+        report,
+      ] as unknown as Message[]);
+      expect(result.usage.turns).toBe(3);
+      expect(result.usage.input).toBe(3);
+    });
+
+    test("succeeds when the recovered child hangs after reporting", async () => {
+      process.env.PI_SUBAGENT_AGENT_END_GRACE_MS = "25";
+      const result = await runSnapshotScript([
+        "trap 'exit 143' TERM",
+        ...failedRun,
+        emitMessageEnd(report),
+        emitAgentEnd([report]),
+        "sleep 10 &",
+        "wait $!",
+      ]);
+      expect(result.termination?.cancelReason).toBe("agent_end_timeout");
+      expect(result.exitCode).toBe(0);
+      expect(hasSubagentFailed(result)).toBe(false);
+    });
+
+    test("fails with the provider error when every retry fails", async () => {
+      const result = await runSnapshotScript([
+        ...failedRun,
+        emitMessageEnd(overloaded),
+        emitAgentEnd([overloaded]),
+        emitAgentSettled(),
+      ]);
+      expect(hasSubagentFailed(result)).toBe(true);
+      expect(result.errorMessage).toBe("529 overloaded");
+      expect(result.finalOutput).toBe("the answer");
+    });
   });
 });
 

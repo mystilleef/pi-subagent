@@ -96,6 +96,7 @@ export type ChildKnownEvent =
   | { type: "message_end"; message: unknown }
   | { type: "tool_result_end"; message: unknown }
   | { type: "agent_end"; messages?: unknown; stopReason?: string }
+  | { type: "agent_settled" }
   | {
       type: "tool_execution_update";
       toolName: string;
@@ -115,6 +116,7 @@ const KNOWN_TYPES = new Set([
   "message_end",
   "tool_result_end",
   "agent_end",
+  "agent_settled",
   TOOL_EXECUTION_UPDATE_EVENT,
 ]);
 

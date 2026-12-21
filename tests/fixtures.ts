@@ -344,6 +344,11 @@ export function emitAgentEnd(messages?: Record<string, unknown>[]): string {
   return `printf '%s\\n' ${shellQuote(JSON.stringify(event))}`;
 }
 
+/** Emits `agent_settled`: pi will not retry, compact, or continue the run. */
+export function emitAgentSettled(): string {
+  return `printf '%s\\n' ${shellQuote(JSON.stringify({ type: "agent_settled", aborted: false }))}`;
+}
+
 export type SendMessageArg = Parameters<ExtensionAPI["sendMessage"]>[0];
 
 /**
