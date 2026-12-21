@@ -28,6 +28,11 @@ export interface QueuedTask {
   launch: () => Promise<QueueLaunchResult>;
 }
 
+export interface DroppedQueueSnapshot {
+  readonly count: number;
+  readonly droppedAt: number;
+}
+
 export interface RunQueueSettlement {
   status: ProgressStatus | undefined;
   drained: boolean;
@@ -36,6 +41,7 @@ export interface RunQueueSettlement {
 }
 
 const queuedTasks: QueuedTask[] = [];
+let lastDropped: DroppedQueueSnapshot | undefined;
 
 function drainQueuedTasks(): QueuedTask[] {
   return queuedTasks.splice(0, queuedTasks.length);
@@ -52,14 +58,21 @@ export function listQueuedTasks(): readonly QueuedTask[] {
   return [...queuedTasks];
 }
 
-/** Empties the queue and returns the removed task count. */
+/** Returns the most recent dropped-queue snapshot, if any. */
+export function getLastDroppedQueue(): DroppedQueueSnapshot | undefined {
+  return lastDropped;
+}
+
+/** Empties the queue, clears the last drop snapshot, and returns the removed task count. */
 export function clearQueuedTasks(): number {
+  lastDropped = undefined;
   return drainQueuedTasks().length;
 }
 
 /** Clears module state for fresh test isolation. */
 export function resetRunQueue(): void {
   queuedTasks.length = 0;
+  lastDropped = undefined;
 }
 
 /** Reports launch rejections a user must see; silent for started/completed. */
@@ -95,6 +108,7 @@ function warnDropped(
   notify: QueueNotify,
 ): void {
   if (dropped.length === 0) return;
+  lastDropped = { count: dropped.length, droppedAt: Date.now() };
   notify(formatDroppedNotice(dropped, agentName, reason), "warning");
 }
 

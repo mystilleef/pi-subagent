@@ -1,7 +1,9 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test";
 import {
   appendQueuedTask,
   clearQueuedTasks,
+  type DroppedQueueSnapshot,
+  getLastDroppedQueue,
   listQueuedTasks,
   type QueuedTask,
   type QueueNotify,
@@ -51,7 +53,10 @@ function waitForNextTick(): Promise<void> {
 }
 
 beforeEach(resetRunQueue);
-afterEach(resetRunQueue);
+afterEach(() => {
+  jest.setSystemTime();
+  resetRunQueue();
+});
 
 describe("run queue state", () => {
   test("appends, lists, and clears entries in FIFO order", () => {
@@ -400,5 +405,177 @@ describe("settleRunQueue", () => {
         level: "warning",
       },
     ]);
+  });
+});
+
+describe("getLastDroppedQueue", () => {
+  test("returns undefined before any drop", () => {
+    expect(getLastDroppedQueue()).toBeUndefined();
+    appendQueuedTask(makeQueuedTask("alpha"));
+    expect(getLastDroppedQueue()).toBeUndefined();
+  });
+
+  test.each([
+    {
+      name: "errored",
+      status: "error" as const,
+      agents: ["alpha", "beta"],
+      now: 1_700_000_001_000,
+    },
+    {
+      name: "cancelled",
+      status: "cancelled" as const,
+      agents: ["solo"],
+      now: 1_700_000_002_000,
+    },
+  ])(
+    "records snapshot count and timestamp on $name drop and retains across idle reads",
+    ({ status, agents, now }) => {
+      jest.setSystemTime(new Date(now));
+      for (const agentName of agents) {
+        appendQueuedTask(makeQueuedTask(agentName));
+      }
+      const { notify } = recordNotices();
+
+      settleRunQueue({ status, drained: true, agentName: "root", notify });
+
+      const expected: DroppedQueueSnapshot = {
+        count: agents.length,
+        droppedAt: now,
+      };
+      expect(getLastDroppedQueue()).toEqual(expected);
+      expect(getLastDroppedQueue()).toEqual(expected);
+    },
+  );
+
+  test("records snapshot on failed-to-launch drop and keeps it visible inside notify", async () => {
+    const now = 1_700_000_003_000;
+    jest.setSystemTime(new Date(now));
+    appendQueuedTask(
+      makeQueuedTask("missing", async () => ({ kind: "not_found" })),
+    );
+    appendQueuedTask(makeQueuedTask("second"));
+    appendQueuedTask(makeQueuedTask("third"));
+    let seenInNotify: DroppedQueueSnapshot | undefined;
+    const notified = Promise.withResolvers<void>();
+    const notify: QueueNotify = (_message, level) => {
+      if (level === "warning") {
+        seenInNotify = getLastDroppedQueue();
+        notified.resolve();
+      }
+    };
+
+    settleRunQueue({
+      status: "success",
+      drained: true,
+      agentName: "root",
+      notify,
+    });
+    await notified.promise;
+
+    const expected: DroppedQueueSnapshot = { count: 2, droppedAt: now };
+    expect(seenInNotify).toEqual(expected);
+    expect(getLastDroppedQueue()).toEqual(expected);
+  });
+
+  test("preserves existing snapshot across zero-drop settlements and failed launches", async () => {
+    const firstDropAt = 1_700_000_004_000;
+    jest.setSystemTime(new Date(firstDropAt));
+    appendQueuedTask(makeQueuedTask("alpha"));
+    const { notify } = recordNotices();
+
+    settleRunQueue({
+      status: "error",
+      drained: true,
+      agentName: "root",
+      notify,
+    });
+    const initial = getLastDroppedQueue();
+    expect(initial).toEqual({ count: 1, droppedAt: firstDropAt });
+
+    jest.setSystemTime(new Date(firstDropAt + 5_000));
+    settleRunQueue({
+      status: "cancelled",
+      drained: true,
+      agentName: "root",
+      notify,
+    });
+    expect(getLastDroppedQueue()).toEqual(initial);
+
+    appendQueuedTask(
+      makeQueuedTask("solo-fail", async () => ({ kind: "cancelled" })),
+    );
+    const { notify: launchNotify, notified } = recordNotices();
+    settleRunQueue({
+      status: "success",
+      drained: true,
+      agentName: "root",
+      notify: launchNotify,
+    });
+    await notified;
+    await waitForNextTick();
+
+    expect(getLastDroppedQueue()).toEqual(initial);
+  });
+
+  test("overwrites existing snapshot when a later non-empty drop occurs", () => {
+    const firstDropAt = 1_700_000_005_000;
+    jest.setSystemTime(new Date(firstDropAt));
+    const { notify } = recordNotices();
+
+    appendQueuedTask(makeQueuedTask("alpha"));
+    settleRunQueue({
+      status: "error",
+      drained: true,
+      agentName: "root-a",
+      notify,
+    });
+    expect(getLastDroppedQueue()).toEqual({ count: 1, droppedAt: firstDropAt });
+
+    const secondDropAt = firstDropAt + 10_000;
+    jest.setSystemTime(new Date(secondDropAt));
+    appendQueuedTask(makeQueuedTask("beta"));
+    appendQueuedTask(makeQueuedTask("gamma"));
+    appendQueuedTask(makeQueuedTask("delta"));
+    settleRunQueue({
+      status: "cancelled",
+      drained: true,
+      agentName: "root-b",
+      notify,
+    });
+    expect(getLastDroppedQueue()).toEqual({
+      count: 3,
+      droppedAt: secondDropAt,
+    });
+  });
+
+  test("clears snapshot on clearQueuedTasks and resetRunQueue", () => {
+    const { notify } = recordNotices();
+
+    appendQueuedTask(makeQueuedTask("alpha"));
+    settleRunQueue({
+      status: "error",
+      drained: true,
+      agentName: "root",
+      notify,
+    });
+    expect(getLastDroppedQueue()).toEqual(
+      expect.objectContaining({ count: 1 }),
+    );
+    expect(clearQueuedTasks()).toBe(0);
+    expect(getLastDroppedQueue()).toBeUndefined();
+
+    appendQueuedTask(makeQueuedTask("beta"));
+    settleRunQueue({
+      status: "cancelled",
+      drained: true,
+      agentName: "root",
+      notify,
+    });
+    expect(getLastDroppedQueue()).toEqual(
+      expect.objectContaining({ count: 1 }),
+    );
+    resetRunQueue();
+    expect(getLastDroppedQueue()).toBeUndefined();
   });
 });
