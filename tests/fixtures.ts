@@ -821,6 +821,7 @@ export function makeCommandContext(
 /** A widget component as the widget harness drives it. */
 export type WidgetComponent = Component & {
   handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined;
+  dispose?(): void;
 };
 
 /** A focused inspector component as the overlay harness drives it. */
@@ -883,6 +884,7 @@ export type InspectorFixture = {
   customCalls: { options: CustomOverlayOptions | undefined }[];
   widgetCalls: WidgetCall[];
   openings: Promise<undefined>[];
+  renderRequests(): number;
   setRows(rows: number): void;
   setMode(mode: TuiMode): void;
   component(): InspectorComponent;
@@ -913,9 +915,17 @@ export function makeInspectorContext(
     rows: options.rows ?? 24,
     columns: 120,
   };
-  const tuiTarget: { mode: TuiMode; terminal: typeof terminal } = {
+  let renderCount = 0;
+  const tuiTarget: {
+    mode: TuiMode;
+    terminal: typeof terminal;
+    requestRender: () => void;
+  } = {
     mode: options.mode ?? "fullscreen",
     terminal,
+    requestRender: (): void => {
+      renderCount += 1;
+    },
   };
   const tui = tuiTarget as unknown as TUI;
   let current: InspectorComponent | undefined;
@@ -982,6 +992,9 @@ export function makeInspectorContext(
     customCalls,
     widgetCalls,
     openings,
+    renderRequests(): number {
+      return renderCount;
+    },
     setRows(rows: number): void {
       terminal.rows = rows;
     },

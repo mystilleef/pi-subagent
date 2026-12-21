@@ -10,6 +10,11 @@ import {
   visibleWidth,
 } from "@earendil-works/pi-tui";
 import {
+  appendQueuedTask,
+  resetRunQueue,
+  settleRunQueue,
+} from "../src/orchestration/run-queue.js";
+import {
   attachChildSubtree,
   registerRootInstance,
   resetUsageLedger,
@@ -26,6 +31,7 @@ import {
   patchProgressState,
   resetProgressStore,
 } from "../src/progress/progress-state.js";
+import type { OmittedUsage } from "../src/shared/types.js";
 import {
   type FakeTheme,
   type InspectorFixture,
@@ -35,7 +41,12 @@ import {
   type WidgetComponent,
 } from "./fixtures.js";
 
-setupFixtureHooks(resetProgressStore, resetUsageLedger);
+setupFixtureHooks(
+  disposeActiveWidgets,
+  resetProgressStore,
+  resetUsageLedger,
+  resetRunQueue,
+);
 
 const KEY_UP = "\x1b[A";
 const KEY_DOWN = "\x1b[B";
@@ -72,7 +83,17 @@ function makeJobsLine(options: InspectorFixtureOptions = {}): {
 } {
   const fixture = makeInspectorContext(options);
   installJobsLine(fixture.ctx, fixture.userKey);
-  return { fixture, line: fixture.buildWidget("subagent-jobs") };
+  const line = fixture.buildWidget("subagent-jobs");
+  activeWidgets.push(line);
+  return { fixture, line };
+}
+
+const activeWidgets: WidgetComponent[] = [];
+
+function disposeActiveWidgets(): void {
+  while (activeWidgets.length > 0) {
+    activeWidgets.pop()?.dispose?.();
+  }
 }
 
 function mouseEvent(
@@ -97,6 +118,7 @@ function attachChild(
   requestId: string,
   agent: string,
   instanceName: string,
+  omitted?: OmittedUsage,
 ): void {
   const root = registerRootInstance({
     id: requestId,
@@ -121,8 +143,77 @@ function attachChild(
       turns: 1,
     },
     children: [],
+    ...(omitted !== undefined ? { omitted } : {}),
   });
   expect(attached.ok).toBe(true);
+}
+
+function makeOmittedDescendants(count: number): OmittedUsage {
+  return {
+    count,
+    totals: {
+      instances: count,
+      statuses: { running: 0, success: count, error: 0, cancelled: 0 },
+      usage: {
+        input: 0,
+        output: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        cost: 0,
+        turns: 0,
+      },
+      durationMs: 0,
+      byAgent: {
+        worker: {
+          instances: count,
+          statuses: { running: 0, success: count, error: 0, cancelled: 0 },
+          usage: {
+            input: 0,
+            output: 0,
+            cacheRead: 0,
+            cacheWrite: 0,
+            cost: 0,
+            turns: 0,
+          },
+          durationMs: 0,
+        },
+      },
+    },
+  };
+}
+
+function enqueueDummy(agentName: string): void {
+  appendQueuedTask({
+    agentName,
+    task: `queued ${agentName}`,
+    launch: async () => ({ kind: "started" }),
+  });
+}
+
+function dropQueued(count: number, reason: "errored" | "cancelled"): void {
+  for (let i = 0; i < count; i += 1) enqueueDummy(`queued-${i}`);
+  settleRunQueue({
+    status: reason === "cancelled" ? "cancelled" : "error",
+    drained: true,
+    agentName: "opener",
+    notify: () => {},
+  });
+}
+
+/** Joins `leftCenter` and `right` flush-right inside `width - 2` columns. */
+function expectPinnedRow(
+  rendered: string,
+  leftCenter: string,
+  right: string,
+  width: number,
+  bar = "▎",
+): void {
+  const plain = stripTerminalSequences(rendered);
+  const available = width - 2;
+  const gap = available - visibleWidth(leftCenter) - visibleWidth(right);
+  expect(gap).toBeGreaterThanOrEqual(1);
+  expect(plain).toBe(`${bar} ${leftCenter}${" ".repeat(gap)}${right}`);
+  expect(visibleWidth(plain)).toBe(width);
 }
 
 function setupScrollableBatch(): void {
@@ -158,7 +249,7 @@ function setupScrollableBatch(): void {
 /** `ctx` whose overlay open rejects with `error`, reporting through `notify`. */
 function withFailingOverlay(
   ctx: InspectorFixture["ctx"],
-  error: Error,
+  error: unknown,
   notify: InspectorFixture["ctx"]["ui"]["notify"] = ctx.ui.notify,
 ): InspectorFixture["ctx"] {
   return {
@@ -664,7 +755,7 @@ describe("jobs inspector overlay", () => {
 });
 
 describe("jobs line widget", () => {
-  test("renders zero rows before any batch, under five seconds, and after the last settlement", () => {
+  test("hides before any batch, at width <= 2, under five seconds, and after sub-5s settlement", () => {
     const { line } = makeJobsLine();
     expect(line.render(80)).toEqual([]);
 
@@ -674,37 +765,39 @@ describe("jobs line widget", () => {
     expect(line.render(80)).toEqual([]);
 
     jest.setSystemTime(6000);
+    expect(line.render(1)).toEqual([]);
+    expect(line.render(2)).toEqual([]);
     const shown = line.render(80);
     expect(shown).toHaveLength(1);
-    expect(stripTerminalSequences(shown[0] ?? "")).toBe(
-      " ⟳1 · scout swift-otter → thinking · 5s · /jobs live",
+    expectPinnedRow(
+      shown[0] ?? "",
+      "⟳1 · scout swift-otter → thinking",
+      "5s │ /jobs live",
+      80,
     );
 
     jest.setSystemTime(66_000);
-    expect(stripTerminalSequences(line.render(80)[0] ?? "")).toBe(
-      " ⟳1 · scout swift-otter → thinking · 1m 5s · /jobs live",
+    expectPinnedRow(
+      line.render(80)[0] ?? "",
+      "⟳1 · scout swift-otter → thinking quiet 1m 5s",
+      "1m 5s │ /jobs live",
+      80,
     );
 
-    finalizeProgressState("line-wait", "done");
-    jest.setSystemTime(600_000);
+    // Sub-5s batch never lingers.
+    resetProgressStore();
+    jest.setSystemTime(100_000);
+    createProgressState("short-job", "scout", "quick task", "swift-otter");
+    jest.setSystemTime(104_999);
+    finalizeProgressState("short-job", "done");
     expect(line.render(80)).toEqual([]);
   });
 
-  test("shows the line five seconds after the batch opening when the opener settles first", () => {
+  test("anchors batchClock and 5s reveal to opener.startTime when the opener settles first", () => {
     jest.setSystemTime(1000);
-    createProgressState(
-      "line-anchor-open",
-      "scout",
-      "first task",
-      "swift-otter",
-    );
+    createProgressState("line-anchor-open", "scout", "first", "swift-otter");
     jest.setSystemTime(4000);
-    createProgressState(
-      "line-anchor-late",
-      "review",
-      "second task",
-      "bold-owl",
-    );
+    createProgressState("line-anchor-late", "review", "second", "bold-owl");
     finalizeProgressState("line-anchor-open", "done");
     const { line } = makeJobsLine();
 
@@ -712,12 +805,17 @@ describe("jobs line widget", () => {
     expect(line.render(80)).toEqual([]);
 
     jest.setSystemTime(6000);
-    expect(stripTerminalSequences(line.render(80)[0] ?? "")).toBe(
-      " ✓1 ⟳1 · review bold-owl → thinking · 2s · /jobs live",
+    const rows = line.render(80);
+    expect(rows).toHaveLength(1);
+    expectPinnedRow(
+      rows[0] ?? "",
+      "✓1 ⟳1 · review bold-owl → thinking",
+      "5s │ /jobs live",
+      80,
     );
   });
 
-  test("renders shared counts, spotlight identity, activity, elapsed and dim hint in semantic styles", () => {
+  test("styles left bar, muted cancelled counts/glyphs, high-context warning, and neutral quiet metadata", () => {
     jest.setSystemTime(1000);
     createProgressState(
       "line-style-run",
@@ -730,6 +828,8 @@ describe("jobs line widget", () => {
         toolName: "read",
         inputSummary: "read: src/index.ts",
       },
+      contextTokens: 85,
+      contextWindowTokens: 100,
     });
     jest.setSystemTime(2000);
     createProgressState("line-style-ok", "review", "check tests", "bold-owl");
@@ -747,22 +847,162 @@ describe("jobs line widget", () => {
     cancelProgressState("line-style-cancel", "user cancelled");
 
     const { line } = makeJobsLine({ theme: makeMarkerTheme() });
-    jest.setSystemTime(6000);
-    expect(line.render(MARKUP_WIDTH)).toEqual([
-      " <success>✓1</success> <error>✗1</error> <error>⊘1</error> <accent>⟳1</accent> · <toolTitle>scout</toolTitle> <accent>swift-otter</accent> <dim>→</dim> <text>read</text><dim> src/index.ts</dim> · <dim>5s</dim> · <dim>/jobs live</dim>",
-    ]);
+    jest.setSystemTime(35_000);
+    const rows = line.render(MARKUP_WIDTH);
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toContain("<error>▎</error> ");
+    expect(rows[0]).toContain(
+      "<success>✓1</success> <error>✗1</error> <muted>⊘1</muted> <accent>⟳1</accent>",
+    );
+    expect(rows[1]).toContain("<error>▎</error> ");
+    expect(rows[1]).toContain(
+      "<error>✗</error> <toolTitle>fixer</toolTitle> <accent>calm-fox</accent> <error>(build failed)</error>",
+    );
+    expect(rows[1]).toContain(
+      "<muted>⊘</muted> <toolTitle>stopper</toolTitle> <accent>dusk-elk</accent>",
+    );
+    expect(rows[1]).toContain("<warning>85% ctx</warning>");
+    expect(rows[1]).toContain("<dim>quiet 34s</dim>");
+    expect(rows[1]).toContain("<dim>→</dim> <text>read</text>");
+    expect(rows[1]).not.toContain("src/index.ts");
+    expect(rows[1]).not.toContain("review");
   });
 
-  test("shows the pi-style user key hint instead of /jobs live", () => {
+  test.each([
+    {
+      name: "error beats warning and running",
+      setup: () => {
+        jest.setSystemTime(1000);
+        createProgressState("sev-a", "a", "t");
+        createProgressState("sev-b", "b", "t");
+        patchProgressState("sev-a", {
+          contextTokens: 90,
+          contextWindowTokens: 100,
+        });
+        failProgressState("sev-b", "boom");
+        jest.setSystemTime(6000);
+      },
+      expectedBar: "<error>▎</error>",
+    },
+    {
+      name: "warning for high context on running job beats running",
+      setup: () => {
+        jest.setSystemTime(1000);
+        createProgressState("sev-a", "a", "t");
+        patchProgressState("sev-a", {
+          contextTokens: 80,
+          contextWindowTokens: 100,
+        });
+        jest.setSystemTime(6000);
+      },
+      expectedBar: "<warning>▎</warning>",
+    },
+    {
+      name: "settled high-context job does not escalate bar severity",
+      setup: () => {
+        jest.setSystemTime(1000);
+        createProgressState("sev-a", "a", "t");
+        createProgressState("sev-b", "b", "t");
+        patchProgressState("sev-a", {
+          contextTokens: 95,
+          contextWindowTokens: 100,
+        });
+        finalizeProgressState("sev-a", "done");
+        jest.setSystemTime(6000);
+      },
+      expectedBar: "<accent>▎</accent>",
+    },
+    {
+      name: "warning for activeDrop during linger beats cancelled and success",
+      setup: () => {
+        jest.setSystemTime(1000);
+        createProgressState("sev-a", "a", "t");
+        jest.setSystemTime(3000);
+        dropQueued(2, "cancelled");
+        jest.setSystemTime(6000);
+        cancelProgressState("sev-a", "stop");
+      },
+      expectedBar: "<warning>▎</warning>",
+    },
+    {
+      name: "activeDrop while running does not escalate bar to warning",
+      setup: () => {
+        jest.setSystemTime(1000);
+        createProgressState("sev-a", "a", "t");
+        jest.setSystemTime(3000);
+        dropQueued(2, "errored");
+        jest.setSystemTime(6000);
+      },
+      expectedBar: "<accent>▎</accent>",
+    },
+    {
+      name: "running beats cancelled when no error or high context",
+      setup: () => {
+        jest.setSystemTime(1000);
+        createProgressState("sev-run", "run", "t");
+        createProgressState("sev-cancel", "cancel", "t");
+        cancelProgressState("sev-cancel", "stop");
+        jest.setSystemTime(6000);
+      },
+      expectedBar: "<accent>▎</accent>",
+    },
+    {
+      name: "cancelled bar beats success when lingering without error or drop",
+      setup: () => {
+        jest.setSystemTime(1000);
+        createProgressState("sev-ok", "ok", "t");
+        createProgressState("sev-cancel", "cancel", "t");
+        jest.setSystemTime(6000);
+        finalizeProgressState("sev-ok", "done");
+        cancelProgressState("sev-cancel", "stop");
+      },
+      expectedBar: "<muted>▎</muted>",
+    },
+    {
+      name: "cancelled bar is muted when lingering without error or drop",
+      setup: () => {
+        jest.setSystemTime(1000);
+        createProgressState("sev-a", "a", "t");
+        jest.setSystemTime(6000);
+        cancelProgressState("sev-a", "stop");
+      },
+      expectedBar: "<muted>▎</muted>",
+    },
+    {
+      name: "success bar is green when lingering cleanly",
+      setup: () => {
+        jest.setSystemTime(1000);
+        createProgressState("sev-a", "a", "t");
+        jest.setSystemTime(6000);
+        finalizeProgressState("sev-a", "done");
+      },
+      expectedBar: "<success>▎</success>",
+    },
+  ])("colors left bar: $name", ({ setup, expectedBar }) => {
+    setup();
+    const { line } = makeJobsLine({ theme: makeMarkerTheme() });
+    const rows = line.render(MARKUP_WIDTH);
+    expect(rows.length).toBeGreaterThanOrEqual(1);
+    expect(rows[0]).toStartWith(`${expectedBar} `);
+  });
+
+  test("shows the pi-style user key hint and sheds only its description first", () => {
     jest.setSystemTime(1000);
     createProgressState("line-key-job", "scout", "task", "swift-otter");
     const { line } = makeJobsLine({ userKey: "alt+j" });
     jest.setSystemTime(6000);
-    const raw = line.render(120)[0] ?? "";
-    expect(raw).toEndWith(rawKeyHint("alt+j", "jobs"));
-    expect(stripTerminalSequences(raw)).toBe(
-      " ⟳1 · scout swift-otter → thinking · 5s · alt+j jobs",
+    const wide = line.render(120)[0] ?? "";
+    expect(wide).toEndWith(rawKeyHint("alt+j", "jobs"));
+    expectPinnedRow(
+      wide,
+      "⟳1 · scout swift-otter → thinking",
+      "5s │ alt+j jobs",
+      120,
     );
+
+    // Tight enough to shed "jobs" description, keeping "alt+j" with no trailing space.
+    const tight = stripTerminalSequences(line.render(47)[0] ?? "");
+    expect(tight).toEndWith("5s │ alt+j");
   });
 
   test("matches card identity formatting for unnamed and ordinal instances", () => {
@@ -770,9 +1010,10 @@ describe("jobs line widget", () => {
     createProgressState("line-ident-plain", "scout", "task");
     const plain = makeJobsLine({ theme: makeMarkerTheme() });
     jest.setSystemTime(6000);
-    expect(plain.line.render(MARKUP_WIDTH)).toEqual([
-      " <accent>⟳1</accent> · <toolTitle>scout</toolTitle> <dim>→</dim> <dim>thinking</dim> · <dim>5s</dim> · <dim>/jobs live</dim>",
-    ]);
+    const plainRow = plain.line.render(MARKUP_WIDTH)[0] ?? "";
+    expect(plainRow).toContain(
+      "<accent>⟳1</accent> · <toolTitle>scout</toolTitle> <dim>→</dim> <dim>thinking</dim>",
+    );
 
     resetProgressStore();
     jest.setSystemTime(10_000);
@@ -785,88 +1026,547 @@ describe("jobs line widget", () => {
     );
     const ordinal = makeJobsLine({ theme: makeMarkerTheme() });
     jest.setSystemTime(15_000);
-    expect(ordinal.line.render(MARKUP_WIDTH)).toEqual([
-      " <accent>⟳1</accent> · <toolTitle>scout</toolTitle> <dim>#2</dim> <accent>swift-otter</accent> <dim>→</dim> <dim>thinking</dim> · <dim>5s</dim> · <dim>/jobs live</dim>",
-    ]);
+    const ordinalRow = ordinal.line.render(MARKUP_WIDTH)[0] ?? "";
+    expect(ordinalRow).toContain(
+      "<accent>⟳1</accent> · <toolTitle>scout</toolTitle> <dim>#2</dim> <accent>swift-otter</accent> <dim>→</dim> <dim>thinking</dim>",
+    );
   });
 
-  test("updates counts, activity and elapsed each render and advances the spotlight only when it settles", () => {
+  test("escalates to two rows for queued tasks, renders q:<N>, and lingers dropped <N> queued only for current batch", () => {
+    jest.setSystemTime(500);
+    dropQueued(3, "errored");
+
     jest.setSystemTime(1000);
-    createProgressState("line-live-a", "scout", "first task", "swift-otter");
-    patchProgressState("line-live-a", {
-      activeToolActivity: { toolName: "read", inputSummary: "read: src/a.ts" },
+    createProgressState("q-job", "scout", "task", "swift-otter");
+    enqueueDummy("after-a");
+    enqueueDummy("after-b");
+    const { line } = makeJobsLine({ theme: makeMarkerTheme() });
+
+    jest.setSystemTime(6000);
+    const escalated = line.render(MARKUP_WIDTH);
+    expect(escalated).toHaveLength(2);
+    expect(escalated[0]).toContain("<dim>q:2</dim>");
+    expect(escalated[1]).toContain("<toolTitle>scout</toolTitle>");
+
+    // Earlier drop (droppedAt=500 < opener.startTime=1000) is ignored during linger.
+    finalizeProgressState("q-job", "done");
+    const cleanLinger = line.render(MARKUP_WIDTH);
+    expect(cleanLinger).toHaveLength(1);
+    expect(cleanLinger[0]).not.toContain("dropped");
+    expect(cleanLinger[0]).toContain("<dim>done in 5.0s</dim>");
+
+    // Drop occurring at or after opener.startTime surfaces in linger.
+    resetProgressStore();
+    resetRunQueue();
+    jest.setSystemTime(20_000);
+    createProgressState("drop-job", "scout", "task", "swift-otter");
+    jest.setSystemTime(22_000);
+    dropQueued(2, "errored");
+    jest.setSystemTime(26_000);
+    failProgressState("drop-job", "boom");
+    const dropLinger = line.render(MARKUP_WIDTH);
+    expect(dropLinger).toHaveLength(1);
+    expect(dropLinger[0]).toContain("<error>▎</error> ");
+    expect(dropLinger[0]).toContain("<warning>dropped 2 queued</warning>");
+    expect(dropLinger[0]).toContain("<dim>done in 6.0s</dim>");
+  });
+
+  test("surfaces dropped queued count in linger when droppedAt equals opener.startTime", () => {
+    jest.setSystemTime(10_000);
+    createProgressState("eq-drop-job", "scout", "task", "swift-otter");
+    dropQueued(1, "errored");
+    jest.setSystemTime(15_000);
+    finalizeProgressState("eq-drop-job", "done");
+
+    const { line } = makeJobsLine({ theme: makeMarkerTheme() });
+    const rows = line.render(MARKUP_WIDTH);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toStartWith("<warning>▎</warning> ");
+    expect(rows[0]).toContain("<warning>dropped 1 queued</warning>");
+  });
+
+  test("requires at least one column between left content and the linger short hint", () => {
+    jest.setSystemTime(1000);
+    createProgressState("linger-gap-boundary", "scout", "task", "swift-otter");
+    jest.setSystemTime(6000);
+    finalizeProgressState("linger-gap-boundary", "done");
+
+    const { line } = makeJobsLine();
+    expectPinnedRow(line.render(25)[0] ?? "", "✓1 · done in 5.0s", "/jobs", 25);
+    expect(stripTerminalSequences(line.render(24)[0] ?? "")).toBe(
+      "▎ ✓1 · done in 5.0s",
+    );
+  });
+
+  test("keeps dropped queued warning after shedding done elapsed in narrow linger", () => {
+    jest.setSystemTime(10_000);
+    createProgressState("narrow-drop-linger", "scout", "task", "swift-otter");
+    jest.setSystemTime(11_000);
+    dropQueued(2, "errored");
+    jest.setSystemTime(15_000);
+    finalizeProgressState("narrow-drop-linger", "done");
+
+    const { line } = makeJobsLine();
+    expect(stripTerminalSequences(line.render(28)[0] ?? "")).toBe(
+      "▎ ✓1 · dropped 2 queued",
+    );
+  });
+
+  test("hides settled batch when now precedes settledAt", () => {
+    jest.setSystemTime(10_000);
+    createProgressState("future-settle", "scout", "task", "swift-otter");
+    jest.setSystemTime(16_000);
+    finalizeProgressState("future-settle", "done");
+
+    const { line } = makeJobsLine();
+    jest.setSystemTime(15_999);
+    expect(line.render(80)).toEqual([]);
+  });
+
+  test("escalates to two rows when two jobs run with no errors, cancels, or queue", () => {
+    jest.setSystemTime(1000);
+    createProgressState("two-a", "scout", "task a", "swift-otter");
+    jest.setSystemTime(1500);
+    createProgressState("two-b", "review", "task b", "bold-owl");
+
+    const { line } = makeJobsLine();
+    jest.setSystemTime(6000);
+    const rows = line.render(120);
+    expect(rows).toHaveLength(2);
+    expect(stripTerminalSequences(rows[0] ?? "")).toContain("⟳2");
+    expect(stripTerminalSequences(rows[1] ?? "")).toContain("review bold-owl");
+    expect(stripTerminalSequences(rows[1] ?? "")).toContain(
+      "scout swift-otter",
+    );
+  });
+
+  test("escalates to two rows when one running job shares the batch with a cancelled job", () => {
+    jest.setSystemTime(1000);
+    createProgressState("cancel-esc-a", "scout", "task a", "swift-otter");
+    jest.setSystemTime(1500);
+    createProgressState("cancel-esc-b", "review", "task b", "bold-owl");
+    cancelProgressState("cancel-esc-b", "user cancelled");
+
+    const { line } = makeJobsLine();
+    jest.setSystemTime(6000);
+    const rows = line.render(120);
+    expect(rows).toHaveLength(2);
+    expect(stripTerminalSequences(rows[0] ?? "")).toContain("⊘1 ⟳1");
+    expect(stripTerminalSequences(rows[1] ?? "")).toBe(
+      "▎ ⊘ review bold-owl · ⟳ scout swift-otter → thinking",
+    );
+  });
+
+  test.each([
+    {
+      name: "rounds 79.5% up to 80% ctx warning",
+      contextTokens: 159,
+      contextWindowTokens: 200,
+      expectedBar: "<warning>▎</warning>",
+      expectedBadge: "<warning>80% ctx</warning>",
+    },
+    {
+      name: "ignores non-finite contextTokens",
+      contextTokens: Number.POSITIVE_INFINITY,
+      contextWindowTokens: 100,
+      expectedBar: "<accent>▎</accent>",
+      expectedBadge: undefined,
+    },
+    {
+      name: "ignores zero contextWindowTokens with positive contextTokens",
+      contextTokens: 90,
+      contextWindowTokens: 0,
+      expectedBar: "<accent>▎</accent>",
+      expectedBadge: undefined,
+    },
+  ])(
+    "computes context percentage safely: $name",
+    ({ contextTokens, contextWindowTokens, expectedBar, expectedBadge }) => {
+      jest.setSystemTime(1000);
+      createProgressState("ctx-job", "scout", "task", "swift-otter");
+      patchProgressState("ctx-job", { contextTokens, contextWindowTokens });
+
+      const { line } = makeJobsLine({ theme: makeMarkerTheme() });
+      jest.setSystemTime(6000);
+      const row = line.render(MARKUP_WIDTH)[0] ?? "";
+      expect(row).toStartWith(`${expectedBar} `);
+      if (expectedBadge !== undefined) {
+        expect(row).toContain(expectedBadge);
+      } else {
+        expect(row).not.toContain("% ctx");
+      }
+    },
+  );
+
+  test("breaks high-ctx Row 2 ties by startTime asc", () => {
+    jest.setSystemTime(1000);
+    createProgressState("hc-stale", "hc-stale", "t");
+    patchProgressState("hc-stale", {
+      contextTokens: 85,
+      contextWindowTokens: 100,
     });
+
     jest.setSystemTime(2000);
-    createProgressState("line-live-b", "review", "second task", "bold-owl");
-    patchProgressState("line-live-b", {
-      activeToolActivity: { toolName: "bash", inputSummary: "bash: ls -la" },
+    createProgressState("hc-fresh", "hc-fresh", "t");
+    patchProgressState("hc-fresh", {
+      contextTokens: 85,
+      contextWindowTokens: 100,
     });
-    jest.setSystemTime(3000);
-    createProgressState("line-live-c", "fixer", "third task", "calm-fox");
+
+    const { line } = makeJobsLine();
+    jest.setSystemTime(6000);
+    const rows = line.render(400);
+    expect(rows).toHaveLength(2);
+    const row2 = stripTerminalSequences(rows[1] ?? "");
+    expect(row2).toBe(
+      "▎ ⟳ hc-stale → thinking 85% ctx · ⟳ hc-fresh → thinking 85% ctx",
+    );
+  });
+
+  test("keeps Row 2 runner order steady while child events alternate", () => {
+    const ids = ["steady-a", "steady-b", "steady-c"];
+    ids.forEach((id, index) => {
+      jest.setSystemTime(1000 + index);
+      createProgressState(id, id, "t");
+    });
+    const { line } = makeJobsLine();
+
+    ["steady-c", "steady-a", "steady-b"].forEach((id, index) => {
+      jest.setSystemTime(6000 + index * 1000);
+      patchProgressState(id, { toolCount: index + 1 });
+      expect(stripTerminalSequences(line.render(120)[1] ?? "")).toBe(
+        "▎ ⟳ steady-a → thinking · ⟳ steady-b → thinking · ⟳ steady-c → thinking",
+      );
+    });
+  });
+
+  test("keeps unnamed job identity when shedding nickname and clips narrow single-row identity", () => {
+    jest.setSystemTime(1000);
+    createProgressState("unnamed-shed", "explorer", "task");
+
+    const { line } = makeJobsLine();
+    jest.setSystemTime(6000);
+    const full = stripTerminalSequences(line.render(24)[0] ?? "");
+    expect(full).toBe("▎ ⟳1 · explorer       5s");
+
+    const clipped = stripTerminalSequences(line.render(10)[0] ?? "");
+    expect(visibleWidth(clipped)).toBeLessThanOrEqual(10);
+    expect(clipped).toBe("▎ ⟳1 · ex…");
+  });
+
+  test("omits the single-row identity separator when zero columns remain after counts", () => {
+    jest.setSystemTime(1000);
+    createProgressState("zero-room-ident", "explorer", "task");
+
+    const { line } = makeJobsLine();
+    jest.setSystemTime(6000);
+    expect(stripTerminalSequences(line.render(7)[0] ?? "")).toBe("▎ ⟳1");
+  });
+
+  test("truncates escalated Row 2 first slot while preserving +N more suffix", () => {
+    jest.setSystemTime(1000);
+    createProgressState("trunc-a", "very-long-agent-alpha", "t");
+    createProgressState("trunc-b", "very-long-agent-beta", "t");
+    failProgressState("trunc-a", "an extremely long failure message");
+
+    const { line } = makeJobsLine();
+    jest.setSystemTime(6000);
+    const rows = line.render(24);
+    expect(rows).toHaveLength(2);
+    const row2 = stripTerminalSequences(rows[1] ?? "");
+    expect(visibleWidth(row2)).toBeLessThanOrEqual(24);
+    expect(row2).toEndWith("… · +1 more");
+  });
+
+  describe("with a long error summary", () => {
+    const LONG_ERROR =
+      "Command failed with exit code 1 while running the integration suite";
+
+    function setupLongErrorBatch(): WidgetComponent {
+      jest.setSystemTime(1000);
+      createProgressState("long-err-a", "scout", "t", "swift-otter");
+      createProgressState("long-err-b", "review", "t", "bold-owl");
+      createProgressState("long-err-c", "fixer", "t", "calm-fox");
+      failProgressState("long-err-c", LONG_ERROR);
+      jest.setSystemTime(6000);
+      return makeJobsLine().line;
+    }
+
+    test.each([
+      {
+        name: "keeps the full summary when Row 2 fits",
+        width: 160,
+        row2: `▎ ✗ fixer calm-fox (${LONG_ERROR}) · ⟳ scout swift-otter → thinking · ⟳ review bold-owl → thinking`,
+      },
+      {
+        name: "clips the summary to leftover width before hiding runners",
+        width: 80,
+        row2: "▎ ✗ fixer (Command failed with exit…) · ⟳ scout → thinking · ⟳ review → thinking",
+      },
+      {
+        name: "holds every runner while the summary sits at its floor",
+        width: 67,
+        row2: "▎ ✗ fixer (Command fai…) · ⟳ scout → thinking · ⟳ review → thinking",
+      },
+      {
+        name: "drops a trailing runner below the summary floor",
+        width: 66,
+        row2: "▎ ✗ fixer (Command failed with ex…) · ⟳ scout → thinking · +1 more",
+      },
+    ])("$name at width $width", ({ width, row2 }) => {
+      const rows = setupLongErrorBatch().render(width);
+      expect(rows).toHaveLength(2);
+      expectPinnedRow(rows[0] ?? "", "✗1 ⟳2", "5s │ /jobs live", width);
+      expect(stripTerminalSequences(rows[1] ?? "")).toBe(row2);
+      expect(visibleWidth(rows[1] ?? "")).toBeLessThanOrEqual(width);
+    });
+
+    test("clips only the longer of two summaries when the shorter fits", () => {
+      const line = setupLongErrorBatch();
+      jest.setSystemTime(6001);
+      createProgressState("long-err-d", "tester", "t");
+      failProgressState("long-err-d", "disk full");
+      const row2 = stripTerminalSequences(line.render(100)[1] ?? "");
+      expect(row2).toStartWith("▎ ✗ tester (disk full) · ✗ fixer (Command");
+      expect(row2).toEndWith("…) · ⟳ scout → thinking · ⟳ review → thinking");
+    });
+  });
+
+  test("falls back to leading first-slot text when Row 2 fits at most one column past +N more", () => {
+    jest.setSystemTime(1000);
+    createProgressState("tiny-trunc-a", "very-long-agent-alpha", "t");
+    createProgressState("tiny-trunc-b", "very-long-agent-beta", "t");
+    failProgressState("tiny-trunc-a", "boom");
+
+    const { line } = makeJobsLine();
+    jest.setSystemTime(6000);
+    const rows = line.render(13);
+    expect(rows).toHaveLength(2);
+    const row2 = stripTerminalSequences(rows[1] ?? "");
+    expect(visibleWidth(row2)).toBeLessThanOrEqual(13);
+    expect(row2).toBe("▎ ✗ very-lon…");
+  });
+
+  test("keeps queued count on escalated Row 1 when Row 2 overflows every shed stage", () => {
+    jest.setSystemTime(1000);
+    createProgressState("q-fallback", "very-long-agent", "t");
+    enqueueDummy("queued-1");
+
+    const { line } = makeJobsLine();
+    jest.setSystemTime(6000);
+    const rows = line.render(12);
+    expect(rows).toHaveLength(2);
+    expect(stripTerminalSequences(rows[0] ?? "")).toBe("▎ ⟳1 · q:1");
+  });
+
+  test("renders sole escalated Row 2 slot without +0 more suffix when Row 1 overflows", () => {
+    jest.setSystemTime(1000);
+    createProgressState("solo-esc", "a", "t");
+    for (let i = 0; i < 10; i += 1) enqueueDummy(`queued-${i}`);
+
+    const { line } = makeJobsLine();
+    jest.setSystemTime(6000);
+    const rows = line.render(10);
+    expect(rows).toHaveLength(2);
+    expect(stripTerminalSequences(rows[0] ?? "")).toBe("▎ ⟳1");
+    expect(stripTerminalSequences(rows[1] ?? "")).toBe("▎ ⟳ a");
+  });
+
+  test("renders exact ↳<N> descendant badge including omitted rollups", () => {
+    jest.setSystemTime(1000);
+    createProgressState("desc-job", "scout", "task", "swift-otter");
+    attachChild("desc-job", "explorer", "able-fox", makeOmittedDescendants(3));
     const { line } = makeJobsLine();
 
     jest.setSystemTime(6000);
-    expect(line.render(120)[0]).toBe(
-      " ⟳3 · scout swift-otter → read src/a.ts · 5s · /jobs live",
-    );
-
-    patchProgressState("line-live-a", {
-      activeToolActivity: { toolName: "bash", inputSummary: "bash: echo hi" },
-    });
-    jest.setSystemTime(11_000);
-    expect(line.render(120)[0]).toBe(
-      " ⟳3 · scout swift-otter → bash echo hi · 10s · /jobs live",
-    );
-
-    finalizeProgressState("line-live-b", "done");
-    jest.setSystemTime(12_000);
-    expect(line.render(120)[0]).toBe(
-      " ✓1 ⟳2 · scout swift-otter → bash echo hi · 11s · /jobs live",
-    );
-
-    finalizeProgressState("line-live-a", "done");
-    jest.setSystemTime(15_000);
-    expect(line.render(120)[0]).toBe(
-      " ✓2 ⟳1 · fixer calm-fox → thinking · 12s · /jobs live",
-    );
-
-    finalizeProgressState("line-live-c", "done");
-    jest.setSystemTime(20_000);
-    expect(line.render(120)).toEqual([]);
-
-    createProgressState("line-live-d", "planner", "fourth task", "warm-owl");
-    jest.setSystemTime(25_000);
-    expect(line.render(120)[0]).toBe(
-      " ⟳1 · planner warm-owl → thinking · 5s · /jobs live",
-    );
+    const row = stripTerminalSequences(line.render(120)[0] ?? "");
+    expect(row).toContain("scout swift-otter → thinking ↳4");
   });
 
-  test("preserves nested and redacted running-card activity", () => {
+  test("orders Row 2 by error desc, cancelled desc, high-ctx desc, then running startTime asc", () => {
+    jest.setSystemTime(1000);
+    createProgressState("ok-job", "ok-agent", "done");
+
+    jest.setSystemTime(1100);
+    createProgressState("err-old", "err-old", "old err");
+
+    jest.setSystemTime(1200);
+    createProgressState("err-new", "err-new", "new err");
+
+    jest.setSystemTime(1300);
+    createProgressState("can-old", "can-old", "old cancel");
+
+    jest.setSystemTime(1400);
+    createProgressState("can-new", "can-new", "new cancel");
+
+    jest.setSystemTime(1500);
+    createProgressState("run-stale", "run-stale", "quiet runner");
+
+    jest.setSystemTime(1600);
+    createProgressState("run-fresh", "run-fresh", "fresh runner");
+
+    jest.setSystemTime(1700);
+    createProgressState("run-ctx-80", "run-ctx-80", "80pct");
+    patchProgressState("run-ctx-80", {
+      contextTokens: 80,
+      contextWindowTokens: 100,
+    });
+
+    jest.setSystemTime(1800);
+    createProgressState("run-ctx-92", "run-ctx-92", "92pct");
+    patchProgressState("run-ctx-92", {
+      contextTokens: 92,
+      contextWindowTokens: 100,
+    });
+
+    jest.setSystemTime(1900);
+    createProgressState("run-ctx-79", "run-ctx-79", "79pct");
+    patchProgressState("run-ctx-79", {
+      contextTokens: 79,
+      contextWindowTokens: 100,
+    });
+
+    // Settle after all batch members are created so they stay in one batch.
+    finalizeProgressState("ok-job", "finished");
+    failProgressState("err-old", "ignored");
+    patchProgressState("err-old", { errorText: "" });
+    failProgressState("err-new", "disk full");
+    cancelProgressState("can-old", "stopped");
+    cancelProgressState("can-new", "stopped");
+
+    // Only run-fresh reports late; every other runner stays silent > 30s.
+    jest.setSystemTime(40_000);
+    patchProgressState("run-fresh", {
+      activeToolActivity: { toolName: "bash", inputSummary: "bash: ls" },
+    });
+
+    const { line } = makeJobsLine();
+    jest.setSystemTime(41_000);
+    const rows = line.render(400);
+    expect(rows).toHaveLength(2);
+    const row2 = stripTerminalSequences(rows[1] ?? "");
+    const expectedOrder = [
+      "✗ err-new (disk full)",
+      "✗ err-old (failed)",
+      "⊘ can-new",
+      "⊘ can-old",
+      "⟳ run-ctx-92 → thinking 92% ctx quiet 39s",
+      "⟳ run-ctx-80 → thinking 80% ctx quiet 39s",
+      "⟳ run-stale → thinking quiet 39s",
+      "⟳ run-fresh → bash",
+      "⟳ run-ctx-79 → thinking quiet 39s",
+    ];
+    expect(row2).toBe(`▎ ${expectedOrder.join(" · ")}`);
+    expect(row2).not.toContain("ok-agent");
+    expect(row2).not.toContain("79% ctx");
+
+    // Patching run-stale clears its quiet readout immediately.
+    patchProgressState("run-stale", {
+      activeToolActivity: { toolName: "grep", inputSummary: "grep: foo" },
+    });
+    const refreshedRow2 = stripTerminalSequences(line.render(400)[1] ?? "");
+    expect(refreshedRow2).toContain("⟳ run-stale → grep");
+    expect(refreshedRow2).not.toContain("run-stale → grep quiet");
+  });
+
+  test("handles quiet threshold strictly at 30000 ms without escalating bar or priority", () => {
+    jest.setSystemTime(1000);
+    createProgressState("quiet-a", "alpha", "task", "swift-otter");
+    const { line } = makeJobsLine({ theme: makeMarkerTheme() });
+
+    jest.setSystemTime(30_999);
+    const before = stripTerminalSequences(line.render(120)[0] ?? "");
+    expect(before).not.toContain("quiet");
+
+    jest.setSystemTime(31_000);
+    const atThreshold = line.render(MARKUP_WIDTH)[0] ?? "";
+    expect(atThreshold).toStartWith("<accent>▎</accent> ");
+    expect(atThreshold).toContain("<dim>quiet 30s</dim>");
+
+    patchProgressState("quiet-a", { toolCount: 1 });
+    const reset = stripTerminalSequences(line.render(120)[0] ?? "");
+    expect(reset).not.toContain("quiet");
+  });
+
+  test("lingers for exactly 15 seconds after a >= 5s batch settles and clears on next batch open", () => {
+    jest.setSystemTime(1000);
+    createProgressState("linger-a", "scout", "task", "swift-otter");
+    jest.setSystemTime(6000);
+    finalizeProgressState("linger-a", "done");
+    const { line } = makeJobsLine();
+
+    // settledAt = 6000, duration = 5000 >= 5000
+    expect(line.render(80)).toHaveLength(1);
+    expectPinnedRow(
+      line.render(80)[0] ?? "",
+      "✓1 · done in 5.0s",
+      "/jobs live",
+      80,
+    );
+
+    jest.setSystemTime(20_999);
+    expect(line.render(80)).toHaveLength(1);
+
+    jest.setSystemTime(21_000);
+    expect(line.render(80)).toEqual([]);
+
+    // Next batch replaces linger immediately.
+    jest.setSystemTime(22_000);
+    createProgressState("linger-b", "review", "task", "bold-owl");
+    jest.setSystemTime(27_000);
+    finalizeProgressState("linger-b", "done");
+    expect(line.render(80)).toHaveLength(1);
+    jest.setSystemTime(28_000);
+    createProgressState("linger-c", "fixer", "task", "calm-fox");
+    expect(line.render(80)).toEqual([]);
+  });
+
+  test("anchors multi-job linger duration and expiry to the latest settled job", () => {
+    jest.setSystemTime(1000);
+    createProgressState("multi-linger-open", "scout", "first", "swift-otter");
+    jest.setSystemTime(2000);
+    createProgressState("multi-linger-late", "review", "second", "bold-owl");
+    jest.setSystemTime(3000);
+    finalizeProgressState("multi-linger-open", "done first");
+    jest.setSystemTime(7000);
+    finalizeProgressState("multi-linger-late", "done second");
+
+    const { line } = makeJobsLine();
+    expectPinnedRow(
+      line.render(80)[0] ?? "",
+      "✓2 · done in 6.0s",
+      "/jobs live",
+      80,
+    );
+
+    jest.setSystemTime(21_999);
+    expect(line.render(80)).toHaveLength(1);
+
+    jest.setSystemTime(22_000);
+    expect(line.render(80)).toEqual([]);
+  });
+
+  test("projects abridged leaf action only without mutating stored ToolActivity", () => {
     jest.setSystemTime(1000);
     createProgressState("line-nested", "scout", "task", "swift-otter");
-    patchProgressState("line-nested", {
-      activeToolActivity: {
-        toolName: "subagent",
-        inputSummary: "subagent: explorer",
-        instanceName: "able-fox",
-        ordinal: 1,
-        child: { toolName: "bash", inputSummary: "bash: ls -la" },
-      },
-    });
+    const nestedActivity = {
+      toolName: "subagent",
+      inputSummary: "subagent: explorer",
+      instanceName: "able-fox",
+      ordinal: 1,
+      child: { toolName: "bash", inputSummary: "bash: rm -rf /tmp/secret.txt" },
+    };
+    patchProgressState("line-nested", { activeToolActivity: nestedActivity });
     const { line } = makeJobsLine();
     jest.setSystemTime(6000);
-    expect(stripTerminalSequences(line.render(120)[0] ?? "")).toBe(
-      " ⟳1 · scout swift-otter → explorer able-fox › bash ls -la · 5s · /jobs live",
+    expectPinnedRow(
+      line.render(80)[0] ?? "",
+      "⟳1 · scout swift-otter → bash",
+      "5s │ /jobs live",
+      80,
     );
-
-    patchProgressState("line-nested", {
-      activeToolActivity: {
-        toolName: "bash",
-        inputSummary: "bash: secret.txt",
-      },
-    });
-    expect(stripTerminalSequences(line.render(120)[0] ?? "")).toBe(
-      " ⟳1 · scout swift-otter → bash (hidden) · 5s · /jobs live",
+    expect(nestedActivity.child.inputSummary).toBe(
+      "bash: rm -rf /tmp/secret.txt",
     );
 
     patchProgressState("line-nested", {
@@ -875,66 +1575,265 @@ describe("jobs line widget", () => {
         inputSummary: "(running...)",
       },
     });
-    expect(stripTerminalSequences(line.render(120)[0] ?? "")).toBe(
-      " ⟳1 · scout swift-otter → (hidden) · 5s · /jobs live",
+    expectPinnedRow(
+      line.render(80)[0] ?? "",
+      "⟳1 · scout swift-otter → (hidden)",
+      "5s │ /jobs live",
+      80,
+    );
+
+    patchProgressState("line-nested", {
+      activeToolActivity: {
+        toolName: "tool",
+        inputSummary: "password=123",
+      },
+    });
+    expectPinnedRow(
+      line.render(80)[0] ?? "",
+      "⟳1 · scout swift-otter → (hidden)",
+      "5s │ /jobs live",
+      80,
     );
   });
 
-  test("sheds hint, activity, elapsed, identity and finally counts to fit each width and restore on resize", () => {
+  test("sheds single-row elements in risk-first order and keeps visibleWidth <= width across 1..120", () => {
     jest.setSystemTime(1000);
-    createProgressState(
-      "line-width-run",
-      "scout",
-      "inspect parser",
-      "swift-otter",
-    );
-    patchProgressState("line-width-run", {
+    createProgressState("shed-run", "scout", "inspect", "swift-otter", 2);
+    attachChild("shed-run", "explorer", "able-fox");
+    patchProgressState("shed-run", {
       activeToolActivity: {
         toolName: "read",
         inputSummary: "read: src/index.ts",
       },
+      contextTokens: 88,
+      contextWindowTokens: 100,
     });
-    jest.setSystemTime(2000);
-    createProgressState("line-width-ok", "review", "check tests", "bold-owl");
-    finalizeProgressState("line-width-ok", "done");
+    jest.setSystemTime(35_000);
+    const { line } = makeJobsLine();
+
+    const stages: string[] = [];
+    for (let width = 120; width >= 1; width -= 1) {
+      const rows = line.render(width);
+      expect(rows.length).toBeLessThanOrEqual(1);
+      for (const row of rows) {
+        expect(visibleWidth(row)).toBeLessThanOrEqual(width);
+      }
+      if (width <= 2) {
+        expect(rows).toEqual([]);
+      } else {
+        expect(rows).toHaveLength(1);
+        stages.push(stripTerminalSequences(rows[0] ?? ""));
+      }
+    }
+
+    const findStage = (pred: (s: string) => boolean): number => {
+      const idx = stages.findIndex(pred);
+      expect(idx).toBeGreaterThanOrEqual(0);
+      return idx;
+    };
+
+    const shedHintDesc = findStage((s) => !s.includes("/jobs live"));
+    const shedHint = findStage((s) => !s.includes("/jobs"));
+    const shedNickname = findStage(
+      (s) => s.includes("scout #2") && !s.includes("swift-otter"),
+    );
+    const shedQuiet = findStage((s) => !s.includes("quiet"));
+    const shedAction = findStage((s) => !s.includes("→ read"));
+    const shedDesc = findStage((s) => !s.includes("↳1"));
+    const shedCtx = findStage((s) => !s.includes("88% ctx"));
+    const shedClock = findStage((s) => !s.includes("34s"));
+    const clippedCounts = findStage((s) => !s.includes("⟳1"));
+
+    expect(shedHintDesc).toBeLessThan(shedHint);
+    expect(shedHint).toBeLessThan(shedNickname);
+    expect(shedNickname).toBeLessThan(shedQuiet);
+    expect(shedQuiet).toBeLessThan(shedAction);
+    expect(shedAction).toBeLessThan(shedDesc);
+    expect(shedDesc).toBeLessThan(shedCtx);
+    expect(shedCtx).toBeLessThan(shedClock);
+    expect(shedClock).toBeLessThan(clippedCounts);
+  });
+
+  test("keeps escalated two-row and linger widths within 1..120 and uses +<K> more overflow", () => {
+    jest.setSystemTime(1000);
+    createProgressState("esc-a", "scout", "t", "swift-otter", 2);
+    createProgressState("esc-b", "review", "t", "bold-owl");
+    createProgressState("esc-c", "fixer", "t", "calm-fox");
+    failProgressState("esc-c", "something went terribly wrong here");
+    patchProgressState("esc-a", {
+      activeToolActivity: { toolName: "bash", inputSummary: "bash: ls" },
+      contextTokens: 91,
+      contextWindowTokens: 100,
+    });
+    enqueueDummy("queued-one");
+    jest.setSystemTime(35_000);
+    const { line } = makeJobsLine();
+
+    let sawOverflow = false;
+    for (let width = 1; width <= 120; width += 1) {
+      const rows = line.render(width);
+      if (width <= 2) {
+        expect(rows).toEqual([]);
+        continue;
+      }
+      expect(rows).toHaveLength(2);
+      for (const row of rows) {
+        expect(visibleWidth(row)).toBeLessThanOrEqual(width);
+      }
+      const row2 = stripTerminalSequences(rows[1] ?? "");
+      if (row2.includes("+") && row2.includes("more")) sawOverflow = true;
+    }
+    expect(sawOverflow).toBe(true);
+
+    // Linger width invariant across 1..120.
+    jest.setSystemTime(36_000);
+    dropQueued(1, "errored");
+    finalizeProgressState("esc-a", "done");
+    finalizeProgressState("esc-b", "done");
+    for (let width = 1; width <= 120; width += 1) {
+      const rows = line.render(width);
+      if (width <= 2) {
+        expect(rows).toEqual([]);
+        continue;
+      }
+      expect(rows).toHaveLength(1);
+      expect(visibleWidth(rows[0] ?? "")).toBeLessThanOrEqual(width);
+    }
+  });
+
+  test("sheds escalated Row 2 nicknames before slots while Row 1 keeps clock and hint", () => {
+    jest.setSystemTime(1000);
+    createProgressState("slot-shed-a", "a", "t", "verylongnick");
+    jest.setSystemTime(1100);
+    createProgressState("slot-shed-b", "b", "t", "one");
     jest.setSystemTime(6000);
     const { line } = makeJobsLine();
 
-    const cases: ReadonlyArray<readonly [number, string]> = [
-      [64, " ✓1 ⟳1 · scout swift-otter → read src/index.ts · 5s · /jobs live"],
-      [63, " ✓1 ⟳1 · scout swift-otter → read src/index.ts · 5s"],
-      [51, " ✓1 ⟳1 · scout swift-otter → read src/index.ts · 5s"],
-      [50, " ✓1 ⟳1 · scout swift-otter → read …c/index.ts · 5s"],
-      [38, " ✓1 ⟳1 · scout swift-otter → read · 5s"],
-      [37, " ✓1 ⟳1 · scout swift-otter · 5s"],
-      [35, " ✓1 ⟳1 · scout swift-otter · 5s"],
-      [34, " ✓1 ⟳1 · scout swift-otter · 5s"],
-      [30, " ✓1 ⟳1 · scout swift-otter"],
-      [25, " ✓1 ⟳1 · scout swift-ott…"],
-      [10, " ✓1 ⟳1 · …"],
-      [9, " ✓1 ⟳1"],
-      [6, " ✓1 ⟳1"],
-      [5, " ✓1 …"],
-      [2, " …"],
-    ];
-    for (const [width, expected] of cases) {
-      const lines = line.render(width);
-      expect(lines).toHaveLength(1);
-      expect(stripTerminalSequences(lines[0] ?? "")).toBe(expected);
-      expect(visibleWidth(lines[0] ?? "")).toBeLessThanOrEqual(width);
-    }
+    const rows = line.render(36);
+    expect(rows).toHaveLength(2);
+    expectPinnedRow(rows[0] ?? "", "⟳2", "5s │ /jobs live", 36);
+    expect(stripTerminalSequences(rows[1] ?? "")).toBe(
+      "▎ ⟳ a → thinking · ⟳ b → thinking",
+    );
+  });
 
-    for (let width = 1; width <= 80; width += 1) {
-      const lines = line.render(width);
-      expect(lines.length).toBeLessThanOrEqual(1);
-      for (const rendered of lines) {
-        expect(visibleWidth(rendered)).toBeLessThanOrEqual(width);
-      }
-    }
-    expect(line.render(1)).toEqual([]);
-    expect(line.render(64)).toEqual([
-      " ✓1 ⟳1 · scout swift-otter → read src/index.ts · 5s · /jobs live",
-    ]);
+  test("keeps the short key hint on escalated Row 1 when the full hint overflows", () => {
+    jest.setSystemTime(1000);
+    createProgressState("esc-short-hint", "a", "t");
+    enqueueDummy("queued-1");
+    jest.setSystemTime(6000);
+    const { line } = makeJobsLine({ userKey: "alt+shift+j" });
+
+    const rows = line.render(29);
+    expect(rows).toHaveLength(2);
+    expectPinnedRow(rows[0] ?? "", "⟳1 · q:1", "5s │ alt+shift+j", 29);
+    expect(stripTerminalSequences(rows[1] ?? "")).toBe("▎ ⟳ a → thinking");
+  });
+
+  test("keeps the maximum fitting escalated Row 2 slots before appending +more", () => {
+    jest.setSystemTime(1000);
+    createProgressState("max-slot-a", "a", "t");
+    jest.setSystemTime(1100);
+    createProgressState("max-slot-b", "b", "t");
+    jest.setSystemTime(1200);
+    createProgressState("max-slot-c", "c", "t");
+    jest.setSystemTime(6000);
+    const { line } = makeJobsLine();
+
+    const rows = line.render(45);
+    expect(rows).toHaveLength(2);
+    expect(stripTerminalSequences(rows[1] ?? "")).toBe(
+      "▎ ⟳ a → thinking · ⟳ b → thinking · +1 more",
+    );
+  });
+
+  test("drops trailing escalated Row 2 slots to +more before shedding quiet or action badges", () => {
+    jest.setSystemTime(1000);
+    createProgressState("drop-slot-a", "scout", "t", "swift-otter");
+    attachChild("drop-slot-a", "explorer", "able-fox");
+    patchProgressState("drop-slot-a", {
+      activeToolActivity: { toolName: "bash", inputSummary: "bash: ls" },
+      contextTokens: 88,
+      contextWindowTokens: 100,
+    });
+    jest.setSystemTime(2000);
+    createProgressState("drop-slot-b", "review", "t", "bold-owl");
+    jest.setSystemTime(31_000);
+    const { line } = makeJobsLine();
+
+    const rows = line.render(50);
+    expect(rows).toHaveLength(2);
+    expectPinnedRow(rows[0] ?? "", "⟳2", "30s │ /jobs live", 50);
+    expect(stripTerminalSequences(rows[1] ?? "")).toBe(
+      "▎ ⟳ scout → bash ↳1 88% ctx quiet 30s · +1 more",
+    );
+  });
+
+  test("manages a single 1000 ms requestRender interval across visible, hidden, and dispose transitions", () => {
+    jest.useFakeTimers({ now: 1000 });
+    createProgressState("timer-job", "scout", "task", "swift-otter");
+    const { fixture, line } = makeJobsLine();
+
+    // Hidden under 5s: no timer.
+    expect(line.render(80)).toEqual([]);
+    jest.advanceTimersByTime(5000);
+    expect(fixture.renderRequests()).toBe(0);
+
+    // Visible at 6000ms: starts exactly one 1000ms interval even across repeated renders.
+    expect(line.render(80)).toHaveLength(1);
+    expect(line.render(80)).toHaveLength(1);
+    jest.advanceTimersByTime(999);
+    expect(fixture.renderRequests()).toBe(0);
+    jest.advanceTimersByTime(1);
+    expect(fixture.renderRequests()).toBe(1);
+    jest.advanceTimersByTime(2000);
+    expect(fixture.renderRequests()).toBe(3);
+
+    // Returning [] (width <= 2) stops timer immediately.
+    expect(line.render(2)).toEqual([]);
+    jest.advanceTimersByTime(5000);
+    expect(fixture.renderRequests()).toBe(3);
+
+    // Visible again restarts timer.
+    expect(line.render(80)).toHaveLength(1);
+    jest.advanceTimersByTime(1000);
+    expect(fixture.renderRequests()).toBe(4);
+
+    // dispose() stops timer immediately.
+    line.dispose?.();
+    jest.advanceTimersByTime(5000);
+    expect(fixture.renderRequests()).toBe(4);
+  });
+
+  test.each([
+    {
+      name: "linger expiry hides the widget",
+      hide: () => {
+        jest.setSystemTime(6000);
+        finalizeProgressState("timer-stop-job", "done");
+        jest.setSystemTime(21_000);
+      },
+    },
+    {
+      name: "progress store reset clears the opener",
+      hide: () => {
+        resetProgressStore();
+      },
+    },
+  ])("stops the repaint timer when $name", ({ hide }) => {
+    jest.useFakeTimers({ now: 1000 });
+    createProgressState("timer-stop-job", "scout", "task", "swift-otter");
+    const { fixture, line } = makeJobsLine();
+
+    jest.setSystemTime(6000);
+    expect(line.render(80)).toHaveLength(1);
+    jest.advanceTimersByTime(1000);
+    expect(fixture.renderRequests()).toBe(1);
+
+    hide();
+    expect(line.render(80)).toEqual([]);
+    jest.advanceTimersByTime(5000);
+    expect(fixture.renderRequests()).toBe(1);
   });
 
   test("opens the inspector on a fullscreen primary click only", async () => {
@@ -1005,28 +1904,37 @@ describe("jobs line widget", () => {
     expect(fixture.notices).toEqual(["No /run jobs in this session."]);
   });
 
-  test("reports a failed inspector open from a click as an error notice", async () => {
-    jest.setSystemTime(1000);
-    createProgressState("line-click-fail", "scout", "task", "swift-otter");
-    jest.setSystemTime(6000);
-    const fixture = makeInspectorContext();
-    const { promise: reported, resolve } =
-      Promise.withResolvers<readonly unknown[]>();
-    installJobsLine(
-      withFailingOverlay(
-        fixture.ctx,
-        new Error("overlay open failed"),
-        (message, type) => resolve([message, type]),
-      ),
-    );
-    const line = fixture.buildWidget("subagent-jobs");
+  test.each([
+    {
+      name: "Error rejection",
+      rejection: new Error("overlay open failed"),
+      expected: "Jobs inspector error: overlay open failed",
+    },
+    {
+      name: "non-Error rejection",
+      rejection: "string failure",
+      expected: "Jobs inspector error: string failure",
+    },
+  ])(
+    "reports a failed inspector open from a click as an error notice ($name)",
+    async ({ rejection, expected }) => {
+      jest.setSystemTime(1000);
+      createProgressState("line-click-fail", "scout", "task", "swift-otter");
+      jest.setSystemTime(6000);
+      const fixture = makeInspectorContext();
+      const { promise: reported, resolve } =
+        Promise.withResolvers<readonly unknown[]>();
+      installJobsLine(
+        withFailingOverlay(fixture.ctx, rejection, (message, type) =>
+          resolve([message, type]),
+        ),
+      );
+      const line = fixture.buildWidget("subagent-jobs");
 
-    expect(line.handleMouse(mouseEvent({ type: "click" }))).toEqual({
-      handled: true,
-    });
-    expect(await reported).toEqual([
-      "Jobs inspector error: overlay open failed",
-      "error",
-    ]);
-  });
+      expect(line.handleMouse(mouseEvent({ type: "click" }))).toEqual({
+        handled: true,
+      });
+      expect(await reported).toEqual([expected, "error"]);
+    },
+  );
 });
