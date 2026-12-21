@@ -31,9 +31,9 @@
   cancellation, settlement-only grace, and process-tree cleanup.
 - Projection layers (`progress`, `output`) turn runtime and ledger state
   into sanitized details, tool payloads, unified status cards, `/jobs`
-  and `/stats` boards, latest-batch status counts, the delayed jobs line,
-  the focused latest-batch inspector overlay, display-only live activity
-  rows, and desktop and webhook completion alerts.
+  and `/stats` boards, latest-batch status counts, the delayed jobs
+  widget, the focused latest-batch inspector overlay, display-only live
+  activity rows, and desktop and webhook completion alerts.
 
 ## Request lifecycle
 
@@ -90,7 +90,7 @@
 
 - **Registration**: adapter wiring (`resources_discover`,
   `session_start` restoration across complete `getEntries()` plus
-  jobs-line installation in UI sessions, `session_shutdown` persistence
+  jobs-widget installation in UI sessions, `session_shutdown` persistence
   cutoff, `/run`, `/run-after`, `/run-queue`, `/cancel-subagent`,
   `/jobs` including `live` inspector dispatch, `/stats`, and optional
   `PI_SUBAGENT_JOBS_KEY` shortcut registration); launch policy belongs
@@ -102,9 +102,9 @@
 - **Orchestration**: job registration, module-level usage ledger
   (instance/subtree ownership, bounded snapshots, terminal
   reconciliation, guarded persistence/restoration, immutable queries),
-  trust gate, scheduling split, session `FIFO` of queued tasks
-  (`run-queue`), merged cancel signal, progress ownership, result
-  routing, and alert policy.
+  trust gate, scheduling split, session `FIFO` of queued tasks with its
+  last-drop snapshot (`run-queue`), merged cancel signal, progress
+  ownership, result routing, and alert policy.
 - **Child runtime**: `Pi` arguments, temporary prompt lifecycle,
   LF-framed `JSON` event stream consuming three session events,
   cross-run message accumulation, native partial/terminal `usageTree`
@@ -116,8 +116,10 @@
   centralized semantic styling (`semantic-style`), `notifyBoard` board
   rendering (`runs-board`, `stats-board`), latest-batch progress tracking
   (`progress-state`), shared latest-batch status counts (`jobs-counts`),
-  delayed above-editor jobs line with fullscreen primary-click opening
-  (`jobs-line`), focused scrollable latest-batch inspector overlay
+  delayed above-editor jobs widget split into host adapter with repaint
+  timer and fullscreen primary-click opening (`jobs-line`), pure display
+  policy (`jobs-radar-policy`), and pure row fitting (`jobs-radar`),
+  focused scrollable latest-batch inspector overlay
   (`jobs-inspector`), display-only live activity projection
   (`activity-display`), result-posted live-card suppression
   (`postedResultIds`), projection, normalization, summary derivation,

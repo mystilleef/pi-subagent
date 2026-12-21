@@ -147,24 +147,41 @@ that tool and its instructions. A run fails when:
 Failures appear in result cards, `/jobs`, `/stats`, and alerts, and stop
 the `/run-after` queue.
 
-### Live jobs line and inspector
+### Live jobs widget and inspector
 
-- **Delayed line:** Pi renders one jobs line above the editor once a job
-  in the latest batch still runs 5 s after that batch opened. The line
-  shows batch status counts plus the earliest-started running job's
-  identity, current activity, and elapsed time, updating on each render.
-  It disappears when no latest-batch job runs.
+- **Visibility:** Pi shows the widget above the editor once a job in the
+  latest batch still runs `5 s` after that batch opened. When the last job
+  settles, a one-row summary stays for `15 s`. Batches shorter than `5 s`
+  never show.
 - **Latest batch:** jobs launched during one continuous busy stretch,
   opening at the first launch after idle and retaining settled jobs until
   the next stretch.
+- **Layout:** a colored left bar (`▎`) marks the most severe state. One
+  running job without errors, cancellations, or queued tasks takes one
+  row. Every other active batch takes two: counts, clock, and hint above,
+  jobs below.
+- **Job order:** errors, cancelled jobs, runners at `80%` context or more,
+  then other runners by start time. Jobs that don't fit collapse into
+  `+<N> more`.
+- **Signals:**
+  - `q:<N>`: tasks waiting in the `/run-after` queue.
+  - `dropped <N> queued`: queued tasks this batch dropped.
+  - `↳<N>`: descendant `subagents` of that job.
+  - `<pct>% ctx`: context use, shown from `80%`.
+  - `quiet <elapsed>`: time since the last update, shown from `30 s`. Long
+    tool calls and model turns also go quiet, so it signals no fault.
+- **Activity:** shows the tool name, `thinking`, or `(hidden)`, never
+  arguments or paths.
+- **Narrow terminals:** each row drops its least important parts first,
+  and long errors shorten before other jobs disappear.
 - **Inspector:** `/jobs live`, the optional `PI_SUBAGENT_JOBS_KEY`
-  shortcut, or a fullscreen click on the jobs line opens one focused
+  shortcut, or a fullscreen click on the widget opens one focused
   overlay. The overlay shows shared batch counts and every expanded
   progress card in start order, including settled and result-posted jobs,
   and blocks editor input while open. Before any batch, Pi notifies
   `No /run jobs in this session.`.
 - **Fullscreen click:** in fullscreen mode, a primary-button click on the
-  jobs line opens the inspector. Other buttons and mouse events never
+  widget opens the inspector. Other buttons and mouse events never
   open it, and regular mode leaves mouse input to the terminal.
 - **Keyboard controls:** inside the focused inspector,
   `tui.select.up`/`tui.select.down` (default `up`/`down`) scroll one row,
@@ -437,11 +454,12 @@ or Tailscale network) and forward the envelope to the mobile app:
   allow `debug: true` or `/run --debug` to include sanitized child
   messages, termination internals, and `stderr`; unset values keep
   non-debug detail behavior.
-- `PI_SUBAGENT_JOBS_WIDGET`: auto-showing jobs line above the editor.
-  Default enabled; exact `0` disables only the line while `/jobs live`
+- `PI_SUBAGENT_JOBS_WIDGET`: auto-showing jobs widget above the editor.
+  Default enabled; exact `0` disables only the widget while `/jobs live`
   and `PI_SUBAGENT_JOBS_KEY` stay available. Every other value, including
   unset, enables it. Sessions without UI (print, JSON, and child
-  processes) install no widget.
+  processes) install no widget. See
+  [Live jobs widget and inspector](#live-jobs-widget-and-inspector).
 - `PI_SUBAGENT_JOBS_KEY`: optional shortcut toggling the jobs inspector.
   Default: none; unset or blank registers no shortcut. Values trim
   surrounding whitespace and follow Pi key identifier format, such as
