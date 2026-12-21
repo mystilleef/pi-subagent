@@ -102,14 +102,18 @@ interface ContextUsage {
   contextWindowTokens?: number | undefined;
 }
 
-export function formatContextPercent(state: ContextUsage): string {
+export function contextPercent(state: ContextUsage): number | undefined {
   const windowTokens = state.contextWindowTokens;
   if (!windowTokens || windowTokens <= 0 || !Number.isFinite(windowTokens))
-    return "--%";
+    return undefined;
   const usedTokens = state.contextTokens;
-  if (!usedTokens || usedTokens <= 0 || !Number.isFinite(usedTokens))
-    return "0%";
-  return `${Math.round((usedTokens / windowTokens) * 100)}%`;
+  if (!usedTokens || usedTokens <= 0 || !Number.isFinite(usedTokens)) return 0;
+  return Math.round((usedTokens / windowTokens) * 100);
+}
+
+export function formatContextPercent(state: ContextUsage): string {
+  const pct = contextPercent(state);
+  return pct === undefined ? "--%" : `${pct}%`;
 }
 
 /**
