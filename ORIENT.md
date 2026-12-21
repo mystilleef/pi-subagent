@@ -14,9 +14,9 @@
 ## Runtime shape
 
 - Registration façade receives host events, slash commands (`/run`,
-  `/cancel-subagent`, `/jobs` including `live`, `/stats`), typed-tool
-  calls, optional `PI_SUBAGENT_JOBS_KEY` shortcuts, and custom renderer
-  calls.
+  `/run-after`, `/run-queue`, `/cancel-subagent`, `/jobs` including
+  `live`, `/stats`), typed-tool calls, optional `PI_SUBAGENT_JOBS_KEY`
+  shortcuts, and custom renderer calls.
 - Interactive and tool ingress converge at `startSubagentJob`; renderer
   adapters consume custom messages (`subagent-progress`,
   `subagent-result`), tool results, and command boards rather than
@@ -24,8 +24,8 @@
 - Agent discovery and resource resolution prepare validated
   `AgentConfig` data plus concrete child inputs.
 - Orchestration owns lifecycle policy, `RunJob` records, module-level
-  usage-ledger accounting, progress seeding, parent updates, result
-  messaging, and completion alerts.
+  usage-ledger accounting, the `/run-after` queue, progress seeding,
+  parent updates, result messaging, and completion alerts.
 - Child runtime owns `Pi` invocation, prompt setup, event parsing,
   mutable result accumulation, cancellation, and process-tree cleanup.
 - Projection layers (`progress`, `output`) turn runtime and ledger state
@@ -54,14 +54,15 @@
    (`subagent` `toolResult`) channels, projects role-tagged live
    activity pieces, renders bounded trees on expanded progress cards,
    and emits sanitized incremental details.
-7. Terminal routing classifies outcome (completion, failure,
-   cancellation), reconciles and snapshots `SubagentDetails.usageTree`,
-   persists depth-zero root `subagent-usage` custom entries until
-   `session_shutdown`, sends `subagent-result` messages, marks result
-   posting (`markProgressResultPosted`) to suppress superseded live
-   progress cards without erasing retained state, finalizes progress,
-   clears registry state, releases resources, and triggers eligible
-   desktop and webhook alerts detached from completion.
+7. Child finalization decides success or failure; terminal routing maps
+   that verdict or a cancellation to progress status, reconciles and
+   snapshots `SubagentDetails.usageTree`, persists depth-zero root
+   `subagent-usage` custom entries until `session_shutdown`, sends
+   `subagent-result` messages, marks result posting
+   (`markProgressResultPosted`) to suppress superseded live progress
+   cards without erasing retained state, finalizes progress, clears
+   registry state, releases resources, triggers eligible desktop and
+   webhook alerts detached from completion, and settles the run queue.
 
 ## Cross-boundary contracts
 
@@ -85,9 +86,10 @@
 - **Registration**: adapter wiring (`resources_discover`,
   `session_start` restoration across complete `getEntries()` plus
   jobs-line installation in UI sessions, `session_shutdown` persistence
-  cutoff, `/run`, `/cancel-subagent`, `/jobs` including `live` inspector
-  dispatch, `/stats`, and optional `PI_SUBAGENT_JOBS_KEY` shortcut
-  registration); launch policy belongs downstream.
+  cutoff, `/run`, `/run-after`, `/run-queue`, `/cancel-subagent`,
+  `/jobs` including `live` inspector dispatch, `/stats`, and optional
+  `PI_SUBAGENT_JOBS_KEY` shortcut registration); launch policy belongs
+  downstream.
 - **Discovery and cache**: markdown parsing, `frontmatter` validation,
   user/project precedence, snapshot trust, and completion lookup.
 - **Resource resolution**: converts named skills and extensions into
@@ -95,11 +97,13 @@
 - **Orchestration**: job registration, module-level usage ledger
   (instance/subtree ownership, bounded snapshots, terminal
   reconciliation, guarded persistence/restoration, immutable queries),
-  trust gate, scheduling split, merged cancel signal, progress
-  ownership, result routing, and alert policy.
+  trust gate, scheduling split, session `FIFO` of queued tasks
+  (`run-queue`), merged cancel signal, progress ownership, result
+  routing, and alert policy.
 - **Child runtime**: `Pi` arguments, temporary prompt lifecycle, `JSON`
   event stream, raw messages, native partial/terminal `usageTree`
-  extraction, runtime limits, sleep inhibition, and termination.
+  extraction, completion verdict, runtime limits, sleep inhibition, and
+  termination.
 - **Progress and output**: unified card assembly (`renderCard`,
   `renderStatusCard`) with expanded card reuse (`renderProgressBox`),
   centralized semantic styling (`semantic-style`), `notifyBoard` board
@@ -154,6 +158,30 @@
 - Treat `agent_end` as graceful-termination trigger, not immediate
   success. Route process shutdown through child termination helpers,
   including tree escalation.
+- Decide success once, in `finalizeResult` (`applyCompletionVerdict`).
+  Cards, `/jobs`, usage, alerts, and the run queue read that verdict
+  through `hasSubagentFailed` and progress status; never derive it
+  again. After the `agent_end` timeout adjusts the exit code, the first
+  match decides every run not aborted:
+  1. Spawn error or non-zero exit: failure with the existing message.
+  2. Latest valid `complete` call reports `success`: success, recording
+     `outcome` despite earlier tool or provider errors.
+  3. Latest valid `complete` call reports `failure`: failure with the
+     reported reason.
+  4. Existing `errorMessage` or unresolved tool error: failure with the
+     existing message.
+  5. No valid `complete` call: failure.
+- An `agent_end` timeout exits `0` when the run produced output or an
+  outcome, else `1`. Spawn errors, `error` or `aborted` stop reasons,
+  and an existing `errorMessage` skip that adjustment.
+- Settle the run queue once wherever a root job leaves the registry
+  (lifecycle completion, pre-launch cancellation, failed preparation). A
+  success emptying the registry schedules one next-tick launch of the
+  head; any other status drops the whole queue.
+- Queued launches resolve agents again from current files and pass no
+  host signal. Carry the project directory approved at enqueue in
+  internal `SubagentLaunchOptions`, never in the model-visible
+  `SubagentParams`.
 - Keep root background scheduling distinct from nested awaiting; parent
   tool semantics depend on that split.
 - Keep `SubagentDetails.usageTree` strictly accounting-only: validate

@@ -55,6 +55,42 @@ pi -e npm:@mystilleef/pi-subagent
 /run verify
 ```
 
+**Queue an agent behind running jobs:**
+
+```text
+/run-after agent [optional task]
+```
+
+Queued tasks start one at a time, in order, each after every running job
+succeeds:
+
+```text
+/run build
+/run-after review
+/run-after commit
+```
+
+- With nothing running or queued, `/run-after` starts the agent at once,
+  like `/run`.
+- The queue also waits for jobs the main agent launches.
+- When any job fails or gets cancelled, Pi drops every queued task and
+  names the dropped agents. A queued task that can't start drops the
+  tasks behind it too.
+- Project-local agents ask for trust when queued. Pi asks again at
+  launch only when the name now resolves to a project agent from a
+  directory you haven't approved for that task.
+- Switching sessions, reloading, or exiting discards the queue.
+
+**List or clear queued tasks:**
+
+```text
+/run-queue
+/run-queue clear
+```
+
+Queued tasks appear in `/jobs` and `/cancel-subagent` only after they
+start.
+
 **Use natural language to launch agents in parallel:**
 
 ```text
@@ -95,6 +131,20 @@ argument completion suggests `live`.
 ```text
 /stats <run>
 ```
+
+### Success and failure
+
+A run succeeds only when its process exits cleanly and the agent calls
+the `complete` tool with `status: "success"`. Pi gives every subagent
+that tool and its instructions. A run fails when:
+
+- The agent reports `status: "failure"` for unmet requirements, a
+  blocker, an error, or partial work. Pi shows `Agent failed: <reason>`.
+- The agent ends without a valid `complete` call.
+- The process fails to start or exits with an error.
+
+Failures appear in result cards, `/jobs`, `/stats`, and alerts, and stop
+the `/run-after` queue.
 
 ### Live jobs line and inspector
 
@@ -423,6 +473,15 @@ decimal, `Infinity`, and non-numeric values fall back to defaults.
 
 - Nested delegation hits the `PI_SUBAGENT_MAX_DEPTH` safety limit.
 - Run the child task directly from the parent session instead.
+
+**`Subagent ended without calling complete.`:**
+
+- The agent finished without reporting a status, so Pi marks the run
+  failed. Earlier versions counted such runs as successful.
+- Read the result text; the work may still hold up. Otherwise, run the
+  task again.
+- If the error keeps returning, choose a model with more reliable tool
+  calling.
 
 **Truncated output:**
 
