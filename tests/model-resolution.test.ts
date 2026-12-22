@@ -694,39 +694,60 @@ describe("resolveThinkingLevel", () => {
     expect(result.warning).toBeUndefined();
   });
 
+  // Clamp cases use fixtures because pi-ai adds, drops, and remaps catalog
+  // models between releases.
+  const clampRegistry = registryFixture([
+    modelFixture({
+      provider: "openai",
+      id: "always-reasoning",
+      thinkingLevelMap: { off: null },
+    }),
+    modelFixture({
+      provider: "openai",
+      id: "xhigh-ceiling",
+      thinkingLevelMap: { xhigh: "xhigh", max: null },
+    }),
+    modelFixture({
+      provider: "openai",
+      id: "non-reasoning",
+      reasoning: false,
+    }),
+  ]);
+
   test.each([
     {
       name: "clamps unsupported level and emits uniform warning",
       requestedLevel: "off",
-      modelId: "gpt-5",
+      modelId: "always-reasoning",
       expectedLevel: "minimal",
       warnedRequested: "off",
       warnedClamped: "minimal",
-      warnedModelId: "gpt-5",
+      warnedModelId: "always-reasoning",
     },
     {
       name: "clamps max down to highest supported level",
       requestedLevel: "max",
-      modelId: "gpt-5.2",
+      modelId: "xhigh-ceiling",
       expectedLevel: "xhigh",
       warnedRequested: "max",
       warnedClamped: "xhigh",
-      warnedModelId: "gpt-5.2",
+      warnedModelId: "xhigh-ceiling",
     },
     {
       name: "preserves reasoning-disabled warning even when requested is off",
       requestedLevel: "off",
-      modelId: "gpt-4.1",
+      modelId: "non-reasoning",
       expectedLevel: "off",
       warnedRequested: "off",
       warnedClamped: "off",
-      warnedModelId: "gpt-4.1",
+      warnedModelId: "non-reasoning",
     },
   ])("$name", (row) => {
     const result = resolveThinkingLevel(
       row.requestedLevel,
       "openai",
       row.modelId,
+      { registry: clampRegistry },
     );
     expect(result.level).toBe(row.expectedLevel);
     expect(result.warning).toBe(
@@ -740,17 +761,33 @@ describe("resolveThinkingLevel", () => {
   });
 
   test("warning format is deterministic for clamp, unconfirmed, and reasoning-disabled paths", () => {
-    const clamped = resolveThinkingLevel("off", "openai", "gpt-5");
-    const unconfirmed = resolveThinkingLevel("high", "nonexistent", "model-1");
-    const reasoningDisabled = resolveThinkingLevel("high", "openai", "gpt-4.1");
+    const options = { registry: clampRegistry };
+    const clamped = resolveThinkingLevel(
+      "off",
+      "openai",
+      "always-reasoning",
+      options,
+    );
+    const unconfirmed = resolveThinkingLevel(
+      "high",
+      "nonexistent",
+      "model-1",
+      options,
+    );
+    const reasoningDisabled = resolveThinkingLevel(
+      "high",
+      "openai",
+      "non-reasoning",
+      options,
+    );
     expect(clamped.warning).toBe(
-      unsupportedWarning("off", "minimal", "openai", "gpt-5"),
+      unsupportedWarning("off", "minimal", "openai", "always-reasoning"),
     );
     expect(unconfirmed.warning).toBe(
       unconfirmedWarning("high", "nonexistent", "model-1"),
     );
     expect(reasoningDisabled.warning).toBe(
-      unsupportedWarning("high", "off", "openai", "gpt-4.1"),
+      unsupportedWarning("high", "off", "openai", "non-reasoning"),
     );
   });
 
