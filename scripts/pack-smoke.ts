@@ -35,9 +35,12 @@ function sourceFiles(directory: string): string[] {
   });
 }
 
+/** `npm` 12 keys results by package name; earlier versions return a list. */
 function parsePackOutput(output: string): PackResult {
-  const results = JSON.parse(output) as PackResult[];
-  const result = results[0];
+  const results = JSON.parse(output) as
+    | PackResult[]
+    | Record<string, PackResult>;
+  const [result] = Object.values(results);
   if (!result) throw new Error("npm pack returned no package metadata");
   return result;
 }
