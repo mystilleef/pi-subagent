@@ -367,21 +367,6 @@ export function emitAgentEnd(messages?: Record<string, unknown>[]): string {
   );
 }
 
-/**
- * Drops the diagnostic a debug run prints for each `agent_end`, an event the
- * parent ignores. All other `stderr` output passes through, so unexpected
- * diagnostics stay visible. Teardown restores the stream.
- */
-export function muteAgentEndDiagnostics(): void {
-  const write = process.stderr.write.bind(process.stderr);
-  spyOn(process.stderr, "write").mockImplementation(
-    ((...args: Parameters<typeof write>) =>
-      String(args[0]).startsWith(
-        '[pi-subagent:unknown-event] unknown: {"type":"agent_end"',
-      ) || write(...args)) as typeof process.stderr.write,
-  );
-}
-
 /** Emits `agent_settled`: pi will not retry, compact, or continue the run. */
 export function emitAgentSettled(): string {
   return emitChildRecord({ type: "agent_settled", aborted: false });

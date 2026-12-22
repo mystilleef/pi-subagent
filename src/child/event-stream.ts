@@ -123,7 +123,7 @@ function handleAgentSettledEvent(
 
 function formatUnknownEventDiagnostic(
   line: string,
-  parseResult: Exclude<ChildEventParseResult, { kind: "known" }>,
+  parseResult: Extract<ChildEventParseResult, { kind: "invalid" | "unknown" }>,
 ): string {
   if (parseResult.kind === "invalid" && !line.trim()) {
     return "[pi-subagent:unknown-event] blank";
@@ -173,6 +173,7 @@ function processEventLine(
   onChildUsageTree?: (usageTree: unknown) => void,
 ): void {
   const parseResult = parseChildEventLine(line);
+  if (parseResult.kind === "ignored") return;
   if (parseResult.kind !== "known") {
     if (debugEventDiagnostics) {
       process.stderr.write(

@@ -573,6 +573,16 @@ describe("stdout record framing", () => {
     }
   });
 
+  test("debug diagnostics skip pi events the parent ignores", () => {
+    const stderrWrite = spyOn(process.stderr, "write").mockReturnValue(true);
+    const framed = makeFramedChild({ debug: true });
+    framed.write('{"type":"agent_end","messages":[]}\n');
+    framed.write('{"type":"future_event"}\n');
+    expect(stderrWrite.mock.calls.map(([chunk]) => String(chunk))).toEqual([
+      '[pi-subagent:unknown-event] unknown: {"type":"future_event"}\n',
+    ]);
+  });
+
   test("processes a final unterminated record once on stdout end", async () => {
     const framed = makeFramedChild();
     const text = "unterminated final record";

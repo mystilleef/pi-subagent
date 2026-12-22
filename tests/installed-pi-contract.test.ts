@@ -3,9 +3,10 @@
  * `runSingleAgent` against a scripted loopback provider and proves the parent
  * consumes the CLI's JSON event protocol across success, retry, overflow,
  * failure, Unicode, threshold-compaction, and parallel tool-update cases.
+ * Every case runs with event diagnostics on and expects none.
  */
 
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -260,6 +261,7 @@ async function runScriptedScenario(
       return step();
     },
   });
+  const stderrWrite = spyOn(process.stderr, "write").mockReturnValue(true);
   try {
     const port = server.port;
     if (port === undefined) throw new Error("scripted server has no port");
@@ -280,14 +282,16 @@ async function runScriptedScenario(
           makeSubagentDetails,
           undefined,
           "off",
-          false,
+          true,
           { registry: registryFixture([]) },
         );
         return result;
       },
     );
+    expect(stderrWrite.mock.calls.map(([chunk]) => String(chunk))).toEqual([]);
     return { result, requests, activities };
   } finally {
+    stderrWrite.mockRestore();
     await server.stop(true);
   }
 }

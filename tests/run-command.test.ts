@@ -37,7 +37,6 @@ import {
   makeAssistantMessage,
   makeBareCtx,
   makeMessageRenderOptions,
-  muteAgentEndDiagnostics,
   type RegisteredMessageRenderer,
   readCapturedArgs,
   registryFixture,
@@ -1040,7 +1039,6 @@ exit 0
 test("/run debug includes child messages in final details", async () => {
   const sentMessages: SendMessageArg[] = [];
   process.env.PI_SUBAGENT_DEBUG_ENABLED = "1";
-  muteAgentEndDiagnostics();
   const { tool, cwd } = await setupTest({
     sendMessage: (msg) => sentMessages.push(msg),
     piScript: `#!/bin/sh
@@ -1995,7 +1993,6 @@ test("/run-after busy queues without starting and /cancel-subagent excludes queu
 
 test("/run-after queues --debug and applies the debug gate at launch", async () => {
   await withEnv({ PI_SUBAGENT_DEBUG_ENABLED: "1" }, async () => {
-    muteAgentEndDiagnostics();
     const sentMessages: SendMessageArg[] = [];
     const { tool, cwd } = await setupTest({
       sendMessage: (msg) => sentMessages.push(msg),

@@ -1,4 +1,7 @@
-import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
+import type {
+  AgentSessionEvent,
+  SessionHeader,
+} from "@earendil-works/pi-coding-agent";
 import { makeToolPreview } from "../output/normalize.js";
 import type { ToolActivity } from "../shared/types.js";
 import {
@@ -103,6 +106,40 @@ type KnownEventType = (typeof KNOWN_TYPES)[number];
 
 const KNOWN_TYPE_SET: ReadonlySet<string> = new Set(KNOWN_TYPES);
 
+/** Every record type pi writes to `stdout` in JSON mode. */
+type PiRecordType = AgentSessionEvent["type"] | SessionHeader["type"];
+
+/**
+ * Record types pi defines and the parent skips. The type demands an entry for
+ * each one, so a pi release adding or renaming events fails type-checking
+ * instead of reaching debug output as unknown.
+ */
+const IGNORED_TYPES: Readonly<
+  Record<Exclude<PiRecordType, KnownEventType>, true>
+> = {
+  agent_end: true,
+  agent_start: true,
+  auto_retry_end: true,
+  auto_retry_start: true,
+  bash_execution_update: true,
+  compaction_end: true,
+  compaction_start: true,
+  entry_appended: true,
+  message_start: true,
+  message_update: true,
+  queue_update: true,
+  session: true,
+  session_info_changed: true,
+  summarization_retry_attempt_start: true,
+  summarization_retry_finished: true,
+  summarization_retry_scheduled: true,
+  thinking_level_changed: true,
+  tool_execution_end: true,
+  tool_execution_start: true,
+  turn_end: true,
+  turn_start: true,
+};
+
 /**
  * Selects each member of pi's session event union whose name matches `T`.
  * `T` carries one name or a union of names.
@@ -129,11 +166,18 @@ export type ChildKnownEvent =
 
 export type ChildEventParseResult =
   | { kind: "known"; event: ChildKnownEvent }
+  | { kind: "ignored" }
   | { kind: "unknown"; event: unknown }
   | { kind: "invalid"; line: string };
 
 function isKnownEventType(value: unknown): value is KnownEventType {
   return typeof value === "string" && KNOWN_TYPE_SET.has(value);
+}
+
+function isIgnoredRecord(record: unknown): boolean {
+  if (!isPlainRecord(record)) return false;
+  const type = record["type"];
+  return typeof type === "string" && Object.hasOwn(IGNORED_TYPES, type);
 }
 
 /**
@@ -191,5 +235,6 @@ export function parseChildEventLine(line: string): ChildEventParseResult {
     }
     return { kind: "known", event: event as ChildKnownEvent };
   }
+  if (isIgnoredRecord(event)) return { kind: "ignored" };
   return { kind: "unknown", event };
 }

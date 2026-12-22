@@ -835,26 +835,25 @@ describe("parseChildEventLine known event types", () => {
     }
   });
 
-  test("ignored pi session event returns unknown", () => {
-    const event = {
-      type: "tool_execution_start",
-      toolCallId: "tc-1",
-      toolName: "bash",
-      args: { command: "ls" },
-    };
-    const result = parseChildEventLine(JSON.stringify(event));
-    expect(result.kind).toBe("unknown");
+  test.each([
+    { type: "agent_end", messages: [], willRetry: false },
+    { type: "tool_execution_start", toolCallId: "tc-1", toolName: "bash" },
+    { type: "session", id: "session-1", cwd: "/tmp" },
+  ])("pi record $type the parent skips returns ignored", (record) => {
+    expect(parseChildEventLine(JSON.stringify(record))).toEqual({
+      kind: "ignored",
+    });
   });
 
-  test("agent_end event returns unknown", () => {
-    const event = {
-      type: "agent_end",
-      messages: [],
-      willRetry: false,
-    };
-    const result = parseChildEventLine(JSON.stringify(event));
-    expect(result.kind).toBe("unknown");
-  });
+  test.each(["future_event", "toString"])(
+    "type %s pi does not define returns unknown",
+    (type) => {
+      expect(parseChildEventLine(JSON.stringify({ type }))).toEqual({
+        kind: "unknown",
+        event: { type },
+      });
+    },
+  );
 });
 
 describe("usageTree extraction from child events", () => {
