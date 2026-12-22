@@ -2,9 +2,10 @@ import { afterAll, beforeAll, describe, expect, mock, test } from "bun:test";
 import type { ChildProcess } from "node:child_process";
 import { spawn } from "node:child_process";
 
-// Captured before any module mock registers so the synchronous-throw test can
-// restore the real child_process exports once it finishes.
-const realChildProcess = await import("node:child_process");
+// Copied before any module mock registers. Bun patches the live namespace in
+// place, and re-requiring the module returns the mock, so only a plain-object
+// copy restores the real exports.
+const realChildProcess = { ...(await import("node:child_process")) };
 
 import { EventEmitter } from "node:events";
 import * as fs from "node:fs";
@@ -1723,9 +1724,7 @@ describe("host sleep inhibitor behavior", () => {
         });
         await expect(adapter.supported?.()).resolves.toBe(false);
       } finally {
-        mock.module("node:child_process", () =>
-          import.meta.require("node:child_process"),
-        );
+        mock.module("node:child_process", () => realChildProcess);
       }
     });
 
@@ -1748,9 +1747,7 @@ describe("host sleep inhibitor behavior", () => {
         });
         await expect(adapter.supported?.()).resolves.toBe(false);
       } finally {
-        mock.module("node:child_process", () =>
-          import.meta.require("node:child_process"),
-        );
+        mock.module("node:child_process", () => realChildProcess);
       }
     });
 
