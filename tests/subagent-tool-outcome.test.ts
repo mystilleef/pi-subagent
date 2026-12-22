@@ -31,6 +31,7 @@ import {
   makeAssistantMessage,
   makeBareCtx,
   makeMessageRenderOptions,
+  muteAgentEndDiagnostics,
   readCapturedArgs,
   requestIdOf,
   runTool,
@@ -217,6 +218,7 @@ exit 0
 `,
   });
   process.env.PI_SUBAGENT_DEBUG_ENABLED = "1";
+  muteAgentEndDiagnostics();
   await runTool(
     tool,
     { agent: "hang", task: "agent-end-no-exit", debug: true },
@@ -598,6 +600,7 @@ test("subagent tool preserves stopReason error after agent_end timeout", async (
   process.env.PI_SUBAGENT_AGENT_END_GRACE_MS = "25";
   const sentMessages: SendMessageArg[] = [];
   process.env.PI_SUBAGENT_DEBUG_ENABLED = "1";
+  muteAgentEndDiagnostics();
   const { binDir, cwd } = await setupFakePi();
   const messageEnd = serializeChildRecord({
     type: "message_end",
@@ -638,6 +641,7 @@ test("subagent tool fails agent_end timeout with tool-only transcript", async ()
   process.env.PI_SUBAGENT_AGENT_END_GRACE_MS = "25";
   const sentMessages: SendMessageArg[] = [];
   process.env.PI_SUBAGENT_DEBUG_ENABLED = "1";
+  muteAgentEndDiagnostics();
   const { binDir, cwd } = await setupFakePi();
   await installFakePi(
     binDir,
@@ -773,6 +777,7 @@ exit 0
     sendMessage: (msg) => sentMessages3.push(msg),
   });
   process.env.PI_SUBAGENT_DEBUG_ENABLED = "1";
+  muteAgentEndDiagnostics();
   await runTool(
     tool3,
     { agent: "hang", task: "test", debug: true },

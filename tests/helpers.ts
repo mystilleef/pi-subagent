@@ -81,6 +81,7 @@ export {
   makeSubagentToolUpdateLine,
   makeTempDir,
   modelFixture,
+  muteAgentEndDiagnostics,
   registryFixture,
   requestIdOf,
   type SendMessageArg,

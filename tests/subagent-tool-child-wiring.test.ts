@@ -33,6 +33,7 @@ import {
   installFakePi,
   makeAssistantMessage,
   makeBareCtx,
+  muteAgentEndDiagnostics,
   readCapturedArgs,
   registryFixture,
   requestIdOf,
@@ -117,6 +118,7 @@ exit 0
     sendMessage: (msg) => sentMessages2.push(msg),
   });
   process.env.PI_SUBAGENT_DEBUG_ENABLED = "1";
+  muteAgentEndDiagnostics();
   await runTool(
     tool2,
     { agent: "hang", task: "test", debug: true },
@@ -1301,6 +1303,7 @@ exit 0
   );
 
   process.env.PI_SUBAGENT_DEBUG_ENABLED = "1";
+  muteAgentEndDiagnostics();
   process.env.PI_SUBAGENT_DEPTH = "1";
   const tool = getSubagentTool({
     sendMessage: (msg) => sentMessages.push(msg),
