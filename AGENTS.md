@@ -17,7 +17,8 @@
   - Halt when results contradict expectations. Name and fix the wrong
     assumption.
   - Fix root causes, not symptoms.
-  - Switch approach or report blockers after two failed attempts.
+  - After failed attempts, switch approach. Report the blocker only after
+    exhausting all options.
 - **Work in steps**: split vague or failed steps into checked sub-steps. Finish
   one before starting the next.
 - **Prove results**: cite output from a falsifiable check (test, build, query)
