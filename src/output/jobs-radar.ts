@@ -45,7 +45,7 @@ import { formatTokens } from "./ui.js";
 
 /** Left bar (`▎`) plus trailing space occupy 2 columns. */
 export const BAR_PREFIX_WIDTH = 2;
-const RIGHT_DIVIDER = " │ ";
+const RIGHT_DIVIDER = " | ";
 const HIGH_CONTEXT_GLYPH = "!";
 const PENDING_GLYPH = "○";
 const LEVEL_GLYPH = "↳";
@@ -101,6 +101,7 @@ function fitRight(input: RadarRowInput, level: number | undefined): string {
   const { theme, available, now, batch, summary } = input;
   const counts = formatCounts(theme, summary, batch.pendingCount);
   const live = batch.endedAt === undefined;
+  const divider = style(theme, "mark", RIGHT_DIVIDER);
   const metadata = (text: string) => style(theme, "metadata", text);
   const agents = plural(
     summary.runningAgents,
@@ -110,12 +111,10 @@ function fitRight(input: RadarRowInput, level: number | undefined): string {
   const clock = formatLiveElapsed((batch.endedAt ?? now) - batch.openedAt);
   const items: Record<RightItem, string> = {
     agents: live ? `${SEGMENT_SEPARATOR}${metadata(agents)}` : "",
-    level: live
-      ? `${RIGHT_DIVIDER}${metadata(`${LEVEL_GLYPH}${level ?? "-"}`)}`
-      : "",
-    clock: `${RIGHT_DIVIDER}${metadata(clock.padStart(CLOCK_WIDTH))}`,
-    fullHint: `${RIGHT_DIVIDER}${input.fullHint}`,
-    shortHint: `${RIGHT_DIVIDER}${input.shortHint}`,
+    level: live ? `${divider}${metadata(`${LEVEL_GLYPH}${level ?? "-"}`)}` : "",
+    clock: `${divider}${metadata(clock.padStart(CLOCK_WIDTH))}`,
+    fullHint: `${divider}${input.fullHint}`,
+    shortHint: `${divider}${input.shortHint}`,
   };
   for (const form of RIGHT_FORMS) {
     const right = `${counts}${form.map((item) => items[item]).join("")}`;

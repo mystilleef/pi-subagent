@@ -896,7 +896,7 @@ describe("jobs line widget", () => {
       expectPinnedRow(
         line.render(80)[0] ?? "",
         "scout swift-otter → thinking",
-        "⟳1 · 1 agent │ ↳1 │      5s │ /jobs live",
+        "⟳1 · 1 agent | ↳1 |      5s | /jobs live",
         80,
       );
 
@@ -923,7 +923,7 @@ describe("jobs line widget", () => {
       expectPinnedRow(
         line.render(80)[0] ?? "",
         "review bold-owl → thinking",
-        "✓1 ⟳1 · 1 agent │ ↳1 │      5s │ /jobs live",
+        "✓1 ⟳1 · 1 agent | ↳1 |      5s | /jobs live",
         80,
       );
     });
@@ -942,7 +942,7 @@ describe("jobs line widget", () => {
         expectPinnedRow(
           line.render(80)[0] ?? "",
           "done",
-          "✓2 │      6s │ /jobs live",
+          "✓2 |      6s | /jobs live",
           80,
         );
       }
@@ -993,7 +993,7 @@ describe("jobs line widget", () => {
       expectPinnedRow(
         line.render(100)[0] ?? "",
         "scout swift-otter → thinking",
-        "⟳1 ○3 · 1 agent │ ↳1 │      6s │ /jobs live",
+        "⟳1 ○3 · 1 agent | ↳1 |      6s | /jobs live",
         100,
       );
 
@@ -1003,7 +1003,7 @@ describe("jobs line widget", () => {
       expectPinnedRow(
         line.render(100)[0] ?? "",
         "starting",
-        "✓1 ○3 · 0 agents │ ↳- │      7s │ /jobs live",
+        "✓1 ○3 · 0 agents | ↳- |      7s | /jobs live",
         100,
       );
 
@@ -1012,7 +1012,7 @@ describe("jobs line widget", () => {
       expectPinnedRow(
         line.render(100)[0] ?? "",
         "starting",
-        "✓1 ○3 · 0 agents │ ↳- │     59s │ /jobs live",
+        "✓1 ○3 · 0 agents | ↳- |     59s | /jobs live",
         100,
       );
 
@@ -1021,7 +1021,7 @@ describe("jobs line widget", () => {
       expectPinnedRow(
         line.render(100)[0] ?? "",
         "review bold-owl → thinking",
-        "✓1 ⟳1 ○2 · 1 agent │ ↳1 │   1m 0s │ /jobs live",
+        "✓1 ⟳1 ○2 · 1 agent | ↳1 |   1m 0s | /jobs live",
         100,
       );
 
@@ -1033,7 +1033,7 @@ describe("jobs line widget", () => {
         expectPinnedRow(
           line.render(100)[0] ?? "",
           "failed: review bold-owl (disk full) · dropped 2 queued",
-          "✓1 ✗1 │   1m 4s │ /jobs live",
+          "✓1 ✗1 |   1m 4s | /jobs live",
           100,
         );
       }
@@ -1091,11 +1091,11 @@ describe("jobs line widget", () => {
       jest.setSystemTime(6000);
 
       expect(rightText(makeJobsLine().line, 120)).toStartWith(
-        "!1 ✓1 ✗1 ⊘1 ⟳2 ○2 · 2 agents │",
+        "!1 ✓1 ✗1 ⊘1 ⟳2 ○2 · 2 agents |",
       );
       const { line } = makeJobsLine({ theme: makeMarkerTheme() });
       expect(line.render(MARKUP_WIDTH)[0]).toContain(
-        "<warning>!1</warning> <success>✓1</success> <error>✗1</error> <muted>⊘1</muted> <accent>⟳2</accent> <dim>○2</dim> · <dim>2 agents</dim> │ <dim>↳1</dim> │ <dim>     5s</dim> │ <dim>/jobs live</dim>",
+        "<warning>!1</warning> <success>✓1</success> <error>✗1</error> <muted>⊘1</muted> <accent>⟳2</accent> <dim>○2</dim> · <dim>2 agents</dim><dim> | </dim><dim>↳1</dim><dim> | </dim><dim>     5s</dim><dim> | </dim><dim>/jobs live</dim>",
       );
     });
 
@@ -1104,7 +1104,7 @@ describe("jobs line widget", () => {
       enqueueTasks(1);
       jest.setSystemTime(6000);
       expect(rightText(makeJobsLine().line, 120)).toStartWith(
-        "⟳1 ○1 · 1 agent │",
+        "⟳1 ○1 · 1 agent |",
       );
     });
 
@@ -1146,7 +1146,7 @@ describe("jobs line widget", () => {
 
       // Tree root, its child, three omitted runners, and the usage-free root.
       expect(rightText(makeJobsLine().line, 120)).toStartWith(
-        "✓1 ⟳2 · 6 agents │",
+        "✓1 ⟳2 · 6 agents |",
       );
     });
 
@@ -1155,7 +1155,7 @@ describe("jobs line widget", () => {
       attachChild("agents-early", "explorer", "able-fox");
       expect(transitionInstanceStatus("agents-early", "success").ok).toBe(true);
       jest.setSystemTime(6000);
-      expect(rightText(makeJobsLine().line, 120)).toStartWith("⟳1 · 1 agent │");
+      expect(rightText(makeJobsLine().line, 120)).toStartWith("⟳1 · 1 agent |");
     });
 
     test.each([
@@ -1175,7 +1175,7 @@ describe("jobs line widget", () => {
         enqueueTasks(total);
         jest.setSystemTime(6000);
         expect(rightText(makeJobsLine().line, 120)).toStartWith(
-          `⟳1 ○${compact} · ${compact} agents │`,
+          `⟳1 ○${compact} · ${compact} agents |`,
         );
       },
     );
@@ -1190,7 +1190,7 @@ describe("jobs line widget", () => {
         for (let i = 0; i < total; i += 1) setContext(`bulk-${i}`, 90);
         jest.setSystemTime(6000);
         expect(rightText(makeJobsLine().line, 120)).toStartWith(
-          `!${compact} ⟳${compact} · ${compact} agents │`,
+          `!${compact} ⟳${compact} · ${compact} agents |`,
         );
       },
     );
@@ -1301,20 +1301,20 @@ describe("jobs line widget", () => {
       );
     });
 
-    const KEYLESS = { full: " │ /jobs live", short: " │ /jobs" };
-    const KEYED = { full: " │ alt+j jobs", short: " │ alt+j" };
+    const KEYLESS = { full: " | /jobs live", short: " | /jobs" };
+    const KEYED = { full: " | alt+j jobs", short: " | alt+j" };
     const liveForms = ({ full, short }: typeof KEYLESS): string[] => [
-      `⟳1 · 1 agent │ ↳1 │      5s${full}`,
-      `⟳1 · 1 agent │ ↳1 │      5s${short}`,
-      `⟳1 │ ↳1 │      5s${short}`,
-      "⟳1 │ ↳1 │      5s",
-      "⟳1 │      5s",
+      `⟳1 · 1 agent | ↳1 |      5s${full}`,
+      `⟳1 · 1 agent | ↳1 |      5s${short}`,
+      `⟳1 | ↳1 |      5s${short}`,
+      "⟳1 | ↳1 |      5s",
+      "⟳1 |      5s",
       "⟳1",
     ];
     const endedForms = ({ full, short }: typeof KEYLESS): string[] => [
-      `✓1 │      5s${full}`,
-      `✓1 │      5s${short}`,
-      "✓1 │      5s",
+      `✓1 |      5s${full}`,
+      `✓1 |      5s${short}`,
+      "✓1 |      5s",
       "✓1",
     ];
 
@@ -1367,7 +1367,7 @@ describe("jobs line widget", () => {
         userKey: "alt+j",
       });
       const right =
-        "<accent>⟳1</accent> │ <dim>↳1</dim> │ <dim>     5s</dim> │ <dim>alt+j</dim>";
+        "<accent>⟳1</accent><dim> | </dim><dim>↳1</dim><dim> | </dim><dim>     5s</dim><dim> | </dim><dim>alt+j</dim>";
       // Bar prefix, reserved left side, and separating space.
       const narrowest = 2 + 32 + 1 + visibleWidth(right);
       expect(line.render(narrowest)[0]).toEndWith(right);
@@ -1398,11 +1398,11 @@ describe("jobs line widget", () => {
       const { line } = makeJobsLine();
       jest.setSystemTime(8_101_000);
       expect(rightText(line, 120)).toBe(
-        "⟳1 · 1 agent │ ↳1 │  2h 15m │ /jobs live",
+        "⟳1 · 1 agent | ↳1 |  2h 15m | /jobs live",
       );
       finalizeProgressState("hours-job", "done");
       jest.setSystemTime(8_115_000);
-      expect(rightText(line, 120)).toBe("✓1 │  2h 15m │ /jobs live");
+      expect(rightText(line, 120)).toBe("✓1 |  2h 15m | /jobs live");
     });
   });
 
@@ -1496,7 +1496,7 @@ describe("jobs line widget", () => {
       expectPinnedRow(
         makeJobsLine().line.render(120)[0] ?? "",
         left,
-        `⟳1 · 1 agent │ ↳${level} │      5s │ /jobs live`,
+        `⟳1 · 1 agent | ↳${level} |      5s | /jobs live`,
         120,
       );
       expect(getProgressState("lineage-job")?.activeToolActivity).toEqual(
