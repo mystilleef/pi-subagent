@@ -1,78 +1,98 @@
 import type { Message } from "@earendil-works/pi-ai";
 import { makeToolPreview, renderToolActivity } from "../progress/progress.js";
 import { SENSITIVE_PATTERN } from "../progress/progress-format.js";
-import { isToolCallPart } from "../progress/progress-state.js";
-import type {
-  OnUpdateCallback,
-  StreamingProgress,
-  SubagentDetails,
-  ToolActivity,
+import { extractToolCallParts } from "../shared/message-utils.js";
+import {
+  type OnUpdateCallback,
+  type StreamingProgress,
+  SUBAGENT_TOOL_NAME,
+  type SubagentDetails,
+  type ToolActivity,
 } from "../shared/types.js";
 import { findLastAssistantTextMessage } from "../shared/utils.js";
 import type { RuntimeResult } from "./result-builder.js";
 
-function findRecentMessagesAnchor(messages: Message[]): number {
-  return findLastAssistantTextMessage(messages);
-}
-
-function sanitizeProgressPreview(preview: string, toolName: string): string {
+/** Falls back to the bare tool name when the preview holds sensitive text. */
+function makeSafeToolPreview(
+  toolName: string,
+  args: Record<string, unknown> | undefined,
+): string {
+  const preview = makeToolPreview(toolName, args);
   return SENSITIVE_PATTERN.test(preview) ? toolName : preview;
 }
 
+/** Assistant messages supply counts and historical previews, never call state. */
 function deriveStreamingProgress(messages: Message[]): StreamingProgress {
-  const toolCalls: { id: string; preview: string }[] = [];
-  let lastToolPreview: string | undefined;
-  let activeToolActivity: ToolActivity | undefined;
-  for (const msg of messages) {
-    if (msg.role !== "assistant" || !Array.isArray(msg.content)) continue;
-    for (const part of msg.content) {
-      if (!isToolCallPart(part)) continue;
-      const preview = sanitizeProgressPreview(
-        makeToolPreview(part.name, part.arguments),
-        part.name,
-      );
-      toolCalls.push({ id: part.id, preview });
-      lastToolPreview = preview;
-      activeToolActivity = { toolName: part.name, inputSummary: preview };
+  const toolCalls = extractToolCallParts(messages).map((part) => ({
+    id: part.id,
+    preview: makeSafeToolPreview(part.name, part.arguments),
+  }));
+  return { toolCalls, lastToolPreview: toolCalls.at(-1)?.preview };
+}
+
+/** One open direct-child call, including its original safe start preview. */
+interface OpenToolCall {
+  preview: string;
+  activity: ToolActivity;
+}
+
+type ToolCallUpdate =
+  | {
+      kind: "start";
+      toolCallId: string;
+      toolName: string;
+      args?: Record<string, unknown> | undefined;
     }
-  }
-  const activityText = renderToolActivity(activeToolActivity);
-  return {
-    activeToolActivity,
-    activityText,
-    toolCalls,
-    lastToolPreview,
-  };
-}
+  | { kind: "update"; toolCallId: string; toolActivity: ToolActivity }
+  | { kind: "end"; toolCallId: string };
 
-/** Activity parsed from one tool update, tied to the call it reports on. */
-interface ToolCallUpdate {
-  toolCallId: string;
-  toolActivity: ToolActivity;
-}
-
-/**
- * Show the updated call as the active one. Many updates name just the tool, so
- * the call's own preview fills in. The id finds that call, since parallel calls
- * interleave their updates; the last match wins because some providers reuse
- * ids across turns.
- */
-function applyToolCallUpdate(
-  progress: StreamingProgress,
-  { toolCallId, toolActivity }: ToolCallUpdate,
+function startToolCall(
+  openCalls: Map<string, OpenToolCall>,
+  update: Extract<ToolCallUpdate, { kind: "start" }>,
 ): void {
-  const { toolName, inputSummary } = toolActivity;
-  const callPreview = progress.toolCalls.findLast(
-    (call) => call.id === toolCallId,
-  )?.preview;
-  const hasOwnSummary = inputSummary && inputSummary !== toolName;
-  progress.activeToolActivity = {
-    ...toolActivity,
-    inputSummary: hasOwnSummary ? inputSummary : (callPreview ?? inputSummary),
+  const preview = makeSafeToolPreview(update.toolName, update.args);
+  // Reused ids represent a new start, so they take the newest insertion slot.
+  openCalls.delete(update.toolCallId);
+  openCalls.set(update.toolCallId, {
+    preview,
+    activity: { toolName: update.toolName, inputSummary: preview },
+  });
+}
+
+/** Refresh only an open call; updates for unknown or closed ids do not open it. */
+function updateToolCall(
+  openCalls: Map<string, OpenToolCall>,
+  update: Extract<ToolCallUpdate, { kind: "update" }>,
+): void {
+  const call = openCalls.get(update.toolCallId);
+  if (!call) return;
+  const { toolName, inputSummary } = update.toolActivity;
+  call.activity = {
+    ...update.toolActivity,
+    inputSummary:
+      inputSummary && inputSummary !== toolName ? inputSummary : call.preview,
   };
-  const renderedActivity = renderToolActivity(progress.activeToolActivity);
-  if (renderedActivity !== undefined) progress.activityText = renderedActivity;
-  else delete progress.activityText;
+}
+
+function applyToolCallUpdate(
+  openCalls: Map<string, OpenToolCall>,
+  update: ToolCallUpdate,
+): void {
+  if (update.kind === "start") startToolCall(openCalls, update);
+  else if (update.kind === "update") updateToolCall(openCalls, update);
+  else openCalls.delete(update.toolCallId);
+}
+
+/** Keep the oldest delegated call ahead of all other tools. */
+function selectOpenActivity(
+  openCalls: Map<string, OpenToolCall>,
+): ToolActivity | undefined {
+  let earliestOther: ToolActivity | undefined;
+  for (const { activity } of openCalls.values()) {
+    if (activity.toolName === SUBAGENT_TOOL_NAME) return activity;
+    earliestOther ??= activity;
+  }
+  return earliestOther;
 }
 
 export type EmitUpdateFn = (update?: ToolCallUpdate) => void;
@@ -85,18 +105,23 @@ export function makeEmitUpdate(
     options?: { includeMessages?: boolean; recentMessages?: Message[] },
   ) => SubagentDetails,
 ): EmitUpdateFn {
+  // Each reader owns its call timeline; parallel readers never share focus.
+  const openCalls = new Map<string, OpenToolCall>();
   return (update) => {
+    if (update) applyToolCallUpdate(openCalls, update);
     const msgs = result.messages;
-    const anchorIdx = findRecentMessagesAnchor(msgs);
+    const anchorIdx = findLastAssistantTextMessage(msgs);
     const recentMessages =
       anchorIdx >= 0 ? msgs.slice(anchorIdx) : msgs.slice(-5);
-    const progress = deriveStreamingProgress(msgs);
-    if (update) applyToolCallUpdate(progress, update);
-    result.progress = progress;
+    const activeToolActivity = selectOpenActivity(openCalls);
+    const activityText = renderToolActivity(activeToolActivity);
+    result.progress = {
+      ...deriveStreamingProgress(msgs),
+      activeToolActivity,
+      activityText,
+    };
     onUpdate?.({
-      content: [
-        { type: "text", text: progress.activityText ?? "(running...)" },
-      ],
+      content: [{ type: "text", text: activityText ?? "(running...)" }],
       details: makeDetails([result], {
         includeMessages: true,
         recentMessages,

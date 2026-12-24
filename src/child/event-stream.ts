@@ -13,6 +13,8 @@ import {
   type ChildKnownEvent,
   extractUsageTreeFromToolResultMessage,
   parseChildEventLine,
+  TOOL_EXECUTION_END_EVENT,
+  TOOL_EXECUTION_START_EVENT,
   TOOL_EXECUTION_UPDATE_EVENT,
 } from "./child-events.js";
 import { appendWithByteLimit } from "./process-utils.js";
@@ -52,7 +54,6 @@ export function makeRequestTerminator(
 }
 
 export function clearGraceTimer(state: SubagentState): void {
-  if (!state.agentEndGraceTimer) return;
   clearTimeout(state.agentEndGraceTimer);
   delete state.agentEndGraceTimer;
 }
@@ -81,44 +82,47 @@ function deliverChildUsageTree(
   }
 }
 
-function handleMessageEvent(
+function handleKnownEvent(
   event: ChildKnownEvent,
   state: SubagentState,
   emitUpdate: EmitUpdateFn,
-  onChildUsageTree?: (usageTree: unknown) => void,
-): void {
-  if (event.type !== "message_end") return;
-  if (event.message) {
-    addMessageToResult(state.result, event.message as Message);
-    deliverChildUsageTree(
-      extractUsageTreeFromToolResultMessage(event.message),
-      onChildUsageTree,
-    );
-    emitUpdate();
-  }
-}
-
-function handleToolExecutionUpdateEvent(
-  event: ChildKnownEvent,
-  emitUpdate: EmitUpdateFn,
-  onChildUsageTree?: (usageTree: unknown) => void,
-): void {
-  if (event.type !== TOOL_EXECUTION_UPDATE_EVENT) return;
-  deliverChildUsageTree(event.usageTree, onChildUsageTree);
-  emitUpdate({
-    toolCallId: event.toolCallId,
-    toolActivity: event.toolActivity,
-  });
-}
-
-function handleAgentSettledEvent(
-  event: ChildKnownEvent,
-  state: SubagentState,
   requestTermination: (reason: string) => Promise<unknown>,
+  onChildUsageTree?: (usageTree: unknown) => void,
 ): void {
-  if (event.type !== "agent_settled") return;
-  // Pi settles only after retries, overflow recovery, and compaction finish.
-  armGraceTimer(state, requestTermination);
+  switch (event.type) {
+    case "message_end":
+      if (!event.message) return;
+      addMessageToResult(state.result, event.message as Message);
+      deliverChildUsageTree(
+        extractUsageTreeFromToolResultMessage(event.message),
+        onChildUsageTree,
+      );
+      emitUpdate();
+      return;
+    case TOOL_EXECUTION_START_EVENT:
+      emitUpdate({
+        kind: "start",
+        toolCallId: event.toolCallId,
+        toolName: event.toolName,
+        args: event.args,
+      });
+      return;
+    case TOOL_EXECUTION_UPDATE_EVENT:
+      deliverChildUsageTree(event.usageTree, onChildUsageTree);
+      emitUpdate({
+        kind: "update",
+        toolCallId: event.toolCallId,
+        toolActivity: event.toolActivity,
+      });
+      return;
+    case TOOL_EXECUTION_END_EVENT:
+      deliverChildUsageTree(event.usageTree, onChildUsageTree);
+      emitUpdate({ kind: "end", toolCallId: event.toolCallId });
+      return;
+    case "agent_settled":
+      // Pi settles only after retries, overflow recovery, and compaction finish.
+      armGraceTimer(state, requestTermination);
+  }
 }
 
 function formatUnknownEventDiagnostic(
@@ -182,10 +186,13 @@ function processEventLine(
     }
     return;
   }
-  const { event } = parseResult;
-  handleMessageEvent(event, state, emitUpdate, onChildUsageTree);
-  handleToolExecutionUpdateEvent(event, emitUpdate, onChildUsageTree);
-  handleAgentSettledEvent(event, state, requestTermination);
+  handleKnownEvent(
+    parseResult.event,
+    state,
+    emitUpdate,
+    requestTermination,
+    onChildUsageTree,
+  );
 }
 
 export function setupChildProcess(

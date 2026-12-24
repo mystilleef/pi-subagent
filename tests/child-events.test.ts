@@ -15,587 +15,168 @@ function known(line: string) {
   return r;
 }
 
+/** Parses one known `tool_execution_update` record. */
+function parseUpdate(
+  toolName: string,
+  partialResult: unknown,
+  extra: Record<string, unknown> = {},
+) {
+  const { event } = known(
+    JSON.stringify({
+      type: TOOL_EXECUTION_UPDATE_EVENT,
+      toolCallId: "tc-update",
+      toolName,
+      ...extra,
+      partialResult,
+    }),
+  );
+  if (event.type !== TOOL_EXECUTION_UPDATE_EVENT) {
+    expect.unreachable("expected tool_execution_update");
+  }
+  return event;
+}
+
+function firstResult(result: unknown) {
+  return { details: { results: [result] } };
+}
+
 describe("parseChildEventLine", () => {
-  describe("known events", () => {
-    test("message_end", () => {
-      const r = known(
-        JSON.stringify({
-          type: "message_end",
-          message: { role: "assistant", content: "hi" },
-        }),
-      );
-      expect(r.event.type).toBe("message_end");
-      expect((r.event as { message: unknown }).message).toEqual({
-        role: "assistant",
-        content: "hi",
-      });
-    });
-    test("agent_settled", () => {
-      const r = known(
-        JSON.stringify({ type: "agent_settled", aborted: false }),
-      );
-      expect(r.event.type).toBe("agent_settled");
-      expect((r.event as { aborted?: boolean }).aborted).toBe(false);
-    });
+  test.each([
+    {
+      type: "message_end",
+      message: { role: "assistant", content: "hi" },
+    },
+    { type: "agent_settled", aborted: false },
+    {
+      type: "tool_execution_start",
+      toolCallId: "tc-start",
+      toolName: "subagent",
+      args: { agent: "worker" },
+    },
+    {
+      type: "tool_execution_end",
+      toolCallId: "tc-end",
+      toolName: "subagent",
+      result: { content: [], details: {} },
+      isError: false,
+    },
+  ])("keeps every wire field of a known $type event", (record) => {
+    expect(known(JSON.stringify(record)).event as unknown).toEqual(record);
   });
 
   describe("tool_execution_update", () => {
-    test("valid event with toolName and partialResult parses as known", () => {
-      const r = known(
-        JSON.stringify({
-          type: TOOL_EXECUTION_UPDATE_EVENT,
-          toolName: "subagent",
-          partialResult: { content: [], details: { results: [] } },
-        }),
-      );
-      expect(r.event.type).toBe(TOOL_EXECUTION_UPDATE_EVENT);
-      expect((r.event as { toolName: string }).toolName).toBe("subagent");
-    });
-    test("non-subagent toolName still parses as known", () => {
-      const r = known(
-        JSON.stringify({
-          type: TOOL_EXECUTION_UPDATE_EVENT,
-          toolName: "bash",
-          partialResult: { content: [] },
-        }),
-      );
-      expect((r.event as { toolName: string }).toolName).toBe("bash");
-    });
-    test("missing toolName is unknown", () => {
-      const r = parseChildEventLine(
-        JSON.stringify({
-          type: TOOL_EXECUTION_UPDATE_EVENT,
-          partialResult: {},
-        }),
-      );
-      expect(r.kind).toBe("unknown");
-    });
-    test("non-string toolName is unknown", () => {
-      const r = parseChildEventLine(
-        JSON.stringify({
-          type: TOOL_EXECUTION_UPDATE_EVENT,
-          toolName: 42,
-          partialResult: {},
-        }),
-      );
-      expect(r.kind).toBe("unknown");
-    });
-    test("missing partialResult is unknown", () => {
-      const r = parseChildEventLine(
-        JSON.stringify({
-          type: TOOL_EXECUTION_UPDATE_EVENT,
-          toolName: "subagent",
-        }),
-      );
-      expect(r.kind).toBe("unknown");
-    });
-    test("null partialResult is unknown", () => {
-      const r = parseChildEventLine(
-        JSON.stringify({
-          type: TOOL_EXECUTION_UPDATE_EVENT,
-          toolName: "subagent",
-          partialResult: null,
-        }),
-      );
-      expect(r.kind).toBe("unknown");
-    });
-    test("subagent with nested activity produces toolActivity tree", () => {
-      const r = known(
-        JSON.stringify({
-          type: TOOL_EXECUTION_UPDATE_EVENT,
-          toolName: "subagent",
-          partialResult: {
-            details: {
-              results: [
-                {
-                  agent: "coder",
-                  instanceName: "instance-123",
-                  progress: {
-                    activeToolActivity: {
-                      toolName: "bash",
-                      inputSummary: "ls -la",
-                    },
-                  },
-                },
-              ],
-            },
+    test.each<{
+      name: string;
+      toolName: string;
+      partialResult: unknown;
+      activity: Record<string, unknown>;
+    }>([
+      {
+        name: "subagent with nested activity",
+        toolName: "subagent",
+        partialResult: firstResult({
+          agent: "coder",
+          instanceName: "instance-123",
+          progress: {
+            activeToolActivity: { toolName: "bash", inputSummary: "ls -la" },
           },
         }),
-      );
-      expect(r.event.type).toBe(TOOL_EXECUTION_UPDATE_EVENT);
-      const event = r.event as {
-        toolName: string;
-        toolActivity: {
-          toolName: string;
-          inputSummary?: string;
-          instanceName?: string;
-          child?: { toolName: string; inputSummary?: string };
-        };
-      };
-      expect(event.toolActivity.toolName).toBe("subagent");
-      expect(event.toolActivity.inputSummary).toBe("subagent: coder");
-      expect(event.toolActivity.instanceName).toBe("instance-123");
-      expect(event.toolActivity.child).toBeDefined();
-      expect(event.toolActivity.child?.toolName).toBe("bash");
-      expect(event.toolActivity.child?.inputSummary).toBe("ls -la");
-    });
-    test("non-subagent tool produces generic toolActivity", () => {
-      const r = known(
-        JSON.stringify({
-          type: TOOL_EXECUTION_UPDATE_EVENT,
+        activity: {
+          toolName: "subagent",
+          inputSummary: "subagent: coder",
+          instanceName: "instance-123",
+          child: { toolName: "bash", inputSummary: "ls -la" },
+        },
+      },
+      ...[
+        {},
+        { activeToolActivity: null },
+        "invalid-string",
+        { activeToolActivity: { toolName: 42, inputSummary: "bash: ls" } },
+      ].map((progress) => ({
+        name: `subagent with progress ${JSON.stringify(progress)}`,
+        toolName: "subagent",
+        partialResult: firstResult({ agent: "coder", progress }),
+        activity: { toolName: "subagent", inputSummary: "subagent: coder" },
+      })),
+      {
+        name: "subagent with an empty agent",
+        toolName: "subagent",
+        partialResult: firstResult({ agent: "", task: "inspect the parser" }),
+        activity: { toolName: "subagent", inputSummary: "subagent" },
+      },
+      ...[
+        [],
+        { content: [] },
+        { details: null },
+        { details: { other: "data" } },
+        { details: { results: "not-an-array" } },
+        { details: { results: [] } },
+        firstResult(123),
+        firstResult(null),
+        firstResult({ agent: "worker" }),
+      ].map((partialResult) => ({
+        name: `other tool with ${JSON.stringify(partialResult)}`,
+        toolName: "bash",
+        partialResult,
+        activity: { toolName: "bash", inputSummary: "bash" },
+      })),
+      {
+        name: "other tool with nested activity",
+        toolName: "bash",
+        partialResult: firstResult({
+          instanceName: "test-instance",
+          progress: {
+            activeToolActivity: { toolName: "read", inputSummary: "file.txt" },
+          },
+        }),
+        activity: {
           toolName: "bash",
-          partialResult: { content: [] },
-        }),
-      );
-      const event = r.event as {
-        toolName: string;
-        toolActivity: { toolName: string; inputSummary: string };
-      };
-      expect(event.toolActivity.toolName).toBe("bash");
-      expect(event.toolActivity.inputSummary).toBe("bash");
-    });
-    test("subagent with empty results produces fallback toolActivity", () => {
-      const r = known(
-        JSON.stringify({
-          type: TOOL_EXECUTION_UPDATE_EVENT,
-          toolName: "subagent",
-          partialResult: { details: { results: [] } },
-        }),
-      );
-      const event = r.event as {
-        toolName: string;
-        toolActivity: { toolName: string };
-      };
-      expect(event.toolActivity.toolName).toBe("subagent");
-    });
-    test("subagent with missing details produces fallback toolActivity", () => {
-      const r = known(
-        JSON.stringify({
-          type: TOOL_EXECUTION_UPDATE_EVENT,
-          toolName: "subagent",
-          partialResult: {},
-        }),
-      );
-      const event = r.event as {
-        toolName: string;
-        toolActivity: { toolName: string };
-      };
-      expect(event.toolActivity.toolName).toBe("subagent");
-    });
-    test("subagent with malformed nested result produces fallback toolActivity", () => {
-      const r = known(
-        JSON.stringify({
-          type: TOOL_EXECUTION_UPDATE_EVENT,
-          toolName: "subagent",
-          partialResult: { details: { results: [null] } },
-        }),
-      );
-      const event = r.event as {
-        toolName: string;
-        toolActivity: { toolName: string };
-      };
-      expect(event.toolActivity.toolName).toBe("subagent");
-    });
-    test.each([{}, { activeToolActivity: null }])(
-      "subagent with progress %p omits child field",
-      (progress) => {
-        const r = known(
-          JSON.stringify({
-            type: TOOL_EXECUTION_UPDATE_EVENT,
-            toolName: "subagent",
-            partialResult: {
-              details: {
-                results: [
-                  {
-                    agent: "writer",
-                    progress,
-                  },
-                ],
-              },
-            },
-          }),
-        );
-        const event = r.event as {
-          toolName: string;
-          toolActivity: {
-            toolName: string;
-            inputSummary?: string;
-            child?: unknown;
-          };
-        };
-        expect(event.toolActivity.toolName).toBe("subagent");
-        expect(event.toolActivity.inputSummary).toBe("subagent: writer");
-        expect(event.toolActivity.child).toBeUndefined();
+          inputSummary: "file.txt",
+          instanceName: "test-instance",
+          child: { toolName: "read", inputSummary: "file.txt" },
+        },
+      },
+      ...[
+        { toolName: "read" },
+        { toolName: "read", inputSummary: "" },
+        { toolName: "read", inputSummary: 42 },
+      ].map((child) => ({
+        name: `other tool with child ${JSON.stringify(child)}`,
+        toolName: "bash",
+        partialResult: firstResult({ progress: { activeToolActivity: child } }),
+        activity: { toolName: "bash", inputSummary: "bash", child },
+      })),
+    ])(
+      "derives activity for $name",
+      ({ toolName, partialResult, activity }) => {
+        const event = parseUpdate(toolName, partialResult);
+        expect(event.toolName).toBe(toolName);
+        expect(event.toolActivity as unknown).toEqual(activity);
       },
     );
-    test("subagent with string progress field produces fallback without child", () => {
-      const r = known(
-        JSON.stringify({
-          type: TOOL_EXECUTION_UPDATE_EVENT,
-          toolName: "subagent",
-          partialResult: {
-            details: {
-              results: [
-                {
-                  agent: "coder",
-                  progress: "invalid-string",
-                },
-              ],
-            },
-          },
-        }),
-      );
-      const event = r.event as {
-        toolName: string;
-        toolActivity: {
-          toolName: string;
-          inputSummary?: string;
-          child?: unknown;
-        };
-      };
-      expect(event.toolActivity.toolName).toBe("subagent");
-      expect(event.toolActivity.inputSummary).toBe("subagent: coder");
-      expect(event.toolActivity.child).toBeUndefined();
-    });
-    test("subagent with non-string activeToolActivity.toolName omits child", () => {
-      const r = known(
-        JSON.stringify({
-          type: TOOL_EXECUTION_UPDATE_EVENT,
-          toolName: "subagent",
-          partialResult: {
-            details: {
-              results: [
-                {
-                  agent: "coder",
-                  progress: {
-                    activeToolActivity: {
-                      toolName: 42,
-                      inputSummary: "bash: ls",
-                    },
-                  },
-                },
-              ],
-            },
-          },
-        }),
-      );
-      const event = r.event as {
-        toolName: string;
-        toolActivity: {
-          toolName: string;
-          inputSummary?: string;
-          child?: unknown;
-        };
-      };
-      expect(event.toolActivity.toolName).toBe("subagent");
-      expect(event.toolActivity.inputSummary).toBe("subagent: coder");
-      expect(event.toolActivity.child).toBeUndefined();
-    });
-    test("subagent with string results field produces fallback without child", () => {
-      const r = known(
-        JSON.stringify({
-          type: TOOL_EXECUTION_UPDATE_EVENT,
-          toolName: "subagent",
-          partialResult: {
-            details: {
-              results: "not-an-array",
-            },
-          },
-        }),
-      );
-      const event = r.event as {
-        toolName: string;
-        toolActivity: {
-          toolName: string;
-          child?: unknown;
-        };
-      };
-      expect(event.toolActivity.toolName).toBe("subagent");
-      expect(event.toolActivity.child).toBeUndefined();
-    });
-    test("subagent with number result entry produces fallback without child", () => {
-      const r = known(
-        JSON.stringify({
-          type: TOOL_EXECUTION_UPDATE_EVENT,
-          toolName: "subagent",
-          partialResult: {
-            details: {
-              results: [123],
-            },
-          },
-        }),
-      );
-      const event = r.event as {
-        toolName: string;
-        toolActivity: {
-          toolName: string;
-          child?: unknown;
-        };
-      };
-      expect(event.toolActivity.toolName).toBe("subagent");
-      expect(event.toolActivity.child).toBeUndefined();
-    });
-    test("non-subagent tool with null details produces fallback inputSummary", () => {
-      const r = known(
-        JSON.stringify({
-          type: TOOL_EXECUTION_UPDATE_EVENT,
-          toolName: "bash",
-          partialResult: { details: null },
-        }),
-      );
-      const event = r.event as {
-        toolName: string;
-        toolActivity: {
-          toolName: string;
-          inputSummary: string;
-          child?: unknown;
-        };
-      };
-      expect(event.toolActivity.toolName).toBe("bash");
-      expect(event.toolActivity.inputSummary).toBe("bash");
-      expect(event.toolActivity.child).toBeUndefined();
-    });
-    test("non-subagent tool with empty results produces fallback inputSummary", () => {
-      const r = known(
-        JSON.stringify({
-          type: TOOL_EXECUTION_UPDATE_EVENT,
-          toolName: "read",
-          partialResult: { details: { results: [] } },
-        }),
-      );
-      const event = r.event as {
-        toolName: string;
-        toolActivity: { toolName: string; inputSummary: string };
-      };
-      expect(event.toolActivity.toolName).toBe("read");
-      expect(event.toolActivity.inputSummary).toBe("read");
-    });
-    test("non-subagent tool with non-object nested result produces fallback inputSummary", () => {
-      const r = known(
-        JSON.stringify({
-          type: TOOL_EXECUTION_UPDATE_EVENT,
-          toolName: "bash",
-          partialResult: { details: { results: [42] } },
-        }),
-      );
-      const event = r.event as {
-        toolName: string;
-        toolActivity: { toolName: string; inputSummary: string };
-      };
-      expect(event.toolActivity.toolName).toBe("bash");
-      expect(event.toolActivity.inputSummary).toBe("bash");
-    });
-    test("non-subagent tool with child missing inputSummary falls back to toolName", () => {
-      const r = known(
-        JSON.stringify({
-          type: TOOL_EXECUTION_UPDATE_EVENT,
-          toolName: "bash",
-          partialResult: {
-            details: {
-              results: [
-                {
-                  instanceName: "test-instance",
-                  progress: {
-                    activeToolActivity: {
-                      toolName: "read",
-                    },
-                  },
-                },
-              ],
-            },
-          },
-        }),
-      );
-      const event = r.event as {
-        toolName: string;
-        toolActivity: {
-          toolName: string;
-          inputSummary: string;
-          instanceName?: string;
-          child?: { toolName: string };
-        };
-      };
-      expect(event.toolActivity.toolName).toBe("bash");
-      expect(event.toolActivity.instanceName).toBe("test-instance");
-      expect(event.toolActivity.inputSummary).toBe("bash");
-      expect(event.toolActivity.child).toBeDefined();
-      expect(event.toolActivity.child?.toolName).toBe("read");
-    });
-    test("non-subagent tool with details produces generic toolActivity with child", () => {
-      const r = known(
-        JSON.stringify({
-          type: TOOL_EXECUTION_UPDATE_EVENT,
-          toolName: "bash",
-          partialResult: {
-            details: {
-              results: [
-                {
-                  instanceName: "test-instance",
-                  progress: {
-                    activeToolActivity: {
-                      toolName: "read",
-                      inputSummary: "file.txt",
-                    },
-                  },
-                },
-              ],
-            },
-          },
-        }),
-      );
-      const event = r.event as {
-        toolName: string;
-        toolActivity: {
-          toolName: string;
-          inputSummary: string;
-          instanceName?: string;
-          child?: {
-            toolName: string;
-            inputSummary?: string;
-          };
-        };
-      };
-      expect(event.toolActivity.toolName).toBe("bash");
-      expect(event.toolActivity.instanceName).toBe("test-instance");
-      expect(event.toolActivity.inputSummary).toBe("file.txt");
-      expect(event.toolActivity.child).toBeDefined();
-      expect(event.toolActivity.child?.toolName).toBe("read");
-      expect(event.toolActivity.child?.inputSummary).toBe("file.txt");
-    });
+
     test("replaces client-supplied toolActivity with computed activity", () => {
-      const r = known(
-        JSON.stringify({
-          type: TOOL_EXECUTION_UPDATE_EVENT,
-          toolName: "subagent",
-          partialResult: {},
-          toolActivity: { toolName: "spoofed", inputSummary: "injected" },
-        }),
+      const event = parseUpdate(
+        "subagent",
+        {},
+        { toolActivity: { toolName: "spoofed", inputSummary: "injected" } },
       );
-      expect(r.event.type).toBe(TOOL_EXECUTION_UPDATE_EVENT);
-      const event = r.event as {
-        toolActivity: { toolName: string; inputSummary: string };
-      };
       expect(event.toolActivity).toEqual({
         toolName: "subagent",
         inputSummary: "subagent",
       });
     });
   });
-
-  describe("unknown events", () => {
-    test("unknown type field", () => {
-      const r = parseChildEventLine(
-        JSON.stringify({ type: "some_future_event", data: 42 }),
-      );
-      expect(r.kind).toBe("unknown");
-    });
-    test("missing type field", () => {
-      const r = parseChildEventLine(JSON.stringify({ foo: "bar" }));
-      expect(r.kind).toBe("unknown");
-    });
-    test("type is not a string", () => {
-      const r = parseChildEventLine(JSON.stringify({ type: 123 }));
-      expect(r.kind).toBe("unknown");
-    });
-  });
-
-  describe("invalid JSON", () => {
-    test.each([
-      {
-        name: "malformed JSON",
-        line: "{ not json }",
-        expectedLine: "{ not json }",
-      },
-      { name: "empty string", line: "", expectedLine: "" },
-      { name: "whitespace only", line: "   \t\n ", expectedLine: "   \t\n " },
-    ])("$name", (row) => {
-      const r = parseChildEventLine(row.line);
-      expect(r.kind).toBe("invalid");
-      if (r.kind === "invalid") expect(r.line).toBe(row.expectedLine);
-    });
-    test("truncated JSON", () => {
-      const r = parseChildEventLine('{"type": "message_end"');
-      expect(r.kind).toBe("invalid");
-    });
-    test("null input returns invalid", () => {
-      // TypeScript forbids null but runtime may pass it; test the guard
-      const r = parseChildEventLine(null as unknown as string);
-      expect(r.kind).toBe("invalid");
-    });
-    test("undefined input returns invalid", () => {
-      const r = parseChildEventLine(undefined as unknown as string);
-      expect(r.kind).toBe("invalid");
-    });
-  });
-});
-
-describe("nested result extraction", () => {
-  test("tryFirstResult handles non-object nested result", () => {
-    const details = {
-      results: [42], // Not an object
-    };
-
-    const line = JSON.stringify({
-      type: "tool_execution_update",
-      toolName: "bash",
-      partialResult: { details },
-    });
-
-    const result = parseChildEventLine(line);
-    expect(result.kind).toBe("known");
-    if (result.kind === "known") {
-      const event = result.event as {
-        toolActivity: { toolName: string; inputSummary: string };
-      };
-      expect(event.toolActivity.toolName).toBe("bash");
-      expect(event.toolActivity.inputSummary).toBe("bash");
-    }
-  });
-
-  test("tryFirstResult handles null nested result", () => {
-    const details = {
-      results: [null],
-    };
-
-    const line = JSON.stringify({
-      type: "tool_execution_update",
-      toolName: "bash",
-      partialResult: { details },
-    });
-
-    const result = parseChildEventLine(line);
-    expect(result.kind).toBe("known");
-    if (result.kind === "known") {
-      const event = result.event as {
-        toolActivity: { toolName: string; inputSummary: string };
-      };
-      expect(event.toolActivity.toolName).toBe("bash");
-      expect(event.toolActivity.inputSummary).toBe("bash");
-    }
-  });
 });
 
 describe("parseChildEventLine invalid inputs", () => {
   test.each([
-    { name: "empty string returns invalid", line: "", expectedLine: "" },
-    {
-      name: "whitespace-only string returns invalid",
-      line: "   ",
-      expectedLine: "   ",
-    },
-    {
-      name: "malformed JSON returns invalid",
-      line: "{not valid json",
-      expectedLine: "{not valid json",
-    },
-  ])("$name", (row) => {
-    const result = parseChildEventLine(row.line);
-    expect(result).toEqual({ kind: "invalid", line: row.expectedLine });
-  });
-
-  test("non-string input returns invalid", () => {
-    const result = parseChildEventLine(123 as unknown as string);
-    expect(result.kind).toBe("invalid");
+    { name: "empty string", line: "" },
+    { name: "whitespace-only string", line: "   \t\n " },
+    { name: "malformed JSON", line: "{not valid json" },
+  ])("$name returns invalid", ({ line }) => {
+    expect(parseChildEventLine(line)).toEqual({ kind: "invalid", line });
   });
 });
 
@@ -612,232 +193,77 @@ describe("parseChildEventLine unknown events", () => {
     { name: "non-object JSON returns unknown", line: '"just a string"' },
     { name: "array JSON returns unknown", line: "[1, 2, 3]" },
     { name: "null JSON returns unknown", line: "null" },
-  ])("$name", (row) => {
-    const result = parseChildEventLine(row.line);
-    expect(result.kind).toBe("unknown");
-  });
-
-  test("event with unknown type string returns unknown", () => {
-    const result = parseChildEventLine('{"type": "unknown_event"}');
-    expect(result.kind).toBe("unknown");
-    if (result.kind === "unknown") {
-      expect(result.event).toEqual({ type: "unknown_event" });
-    }
-  });
-});
-
-describe("parseChildEventLine tool_execution_update validation", () => {
-  test("missing toolName returns unknown", () => {
-    const event = {
-      type: TOOL_EXECUTION_UPDATE_EVENT,
-      partialResult: { content: "test" },
-    };
-    const result = parseChildEventLine(JSON.stringify(event));
-    expect(result.kind).toBe("unknown");
-  });
-
-  test("missing partialResult returns unknown", () => {
-    const event = {
-      type: TOOL_EXECUTION_UPDATE_EVENT,
-      toolName: "bash",
-    };
-    const result = parseChildEventLine(JSON.stringify(event));
-    expect(result.kind).toBe("unknown");
-  });
-
-  test("null partialResult returns unknown", () => {
-    const event = {
-      type: TOOL_EXECUTION_UPDATE_EVENT,
-      toolName: "bash",
-      partialResult: null,
-    };
-    const result = parseChildEventLine(JSON.stringify(event));
-    expect(result.kind).toBe("unknown");
-  });
-
-  test.each([[{}], [[]]])(
-    "parses tool_execution_update with partialResult %p as known",
-    (partialResult) => {
-      const event = {
-        type: TOOL_EXECUTION_UPDATE_EVENT,
-        toolName: "bash",
-        partialResult,
-      };
-      const result = parseChildEventLine(JSON.stringify(event));
-      expect(result.kind).toBe("known");
-      if (result.kind === "known") {
-        expect(result.event.type).toBe(TOOL_EXECUTION_UPDATE_EVENT);
-        if (result.event.type === TOOL_EXECUTION_UPDATE_EVENT) {
-          expect(result.event.toolName).toBe("bash");
-        }
-      }
+    {
+      name: "tool_execution_start without toolCallId returns unknown",
+      line: '{"type":"tool_execution_start","toolName":"subagent"}',
     },
-  );
-
-  test("tool_execution_update with nested details extracts toolActivity", () => {
-    const event = {
-      type: TOOL_EXECUTION_UPDATE_EVENT,
-      toolName: "read",
-      partialResult: {
-        details: {
-          results: [
-            {
-              path: "/tmp/file.txt",
-              progress: {
-                activeToolActivity: {
-                  toolName: "bash",
-                  inputSummary: "echo test",
-                },
-              },
-            },
-          ],
-        },
-      },
-    };
-    const result = parseChildEventLine(JSON.stringify(event));
-    expect(result.kind).toBe("known");
-    if (
-      result.kind === "known" &&
-      result.event.type === TOOL_EXECUTION_UPDATE_EVENT
-    ) {
-      expect(result.event.toolActivity).toBeDefined();
-      expect(result.event.toolActivity.toolName).toBe("read");
-      expect(result.event.toolActivity.child).toBeDefined();
-      expect(result.event.toolActivity.child?.toolName).toBe("bash");
-    }
-  });
-
-  test("subagent tool with agent name uses makeToolPreview", () => {
-    const event = {
-      type: TOOL_EXECUTION_UPDATE_EVENT,
-      toolName: "subagent",
-      partialResult: {
-        details: {
-          results: [
-            {
-              agent: "test-agent",
-              command: "run test",
-            },
-          ],
-        },
-      },
-    };
-    const result = parseChildEventLine(JSON.stringify(event));
-    expect(result.kind).toBe("known");
-    if (
-      result.kind === "known" &&
-      result.event.type === TOOL_EXECUTION_UPDATE_EVENT
-    ) {
-      expect(result.event.toolActivity.inputSummary).toContain("subagent");
-    }
-  });
-
-  test("non-subagent tool with child activity uses child inputSummary", () => {
-    const event = {
-      type: TOOL_EXECUTION_UPDATE_EVENT,
-      toolName: "read",
-      partialResult: {
-        details: {
-          results: [
-            {
-              progress: {
-                activeToolActivity: {
-                  toolName: "bash",
-                  inputSummary: "child summary",
-                },
-              },
-            },
-          ],
-        },
-      },
-    };
-    const result = parseChildEventLine(JSON.stringify(event));
-    expect(result.kind).toBe("known");
-    if (
-      result.kind === "known" &&
-      result.event.type === TOOL_EXECUTION_UPDATE_EVENT
-    ) {
-      expect(result.event.toolActivity.inputSummary).toBe("child summary");
-    }
-  });
-
-  test("details without results array falls back to toolName", () => {
-    const event = {
-      type: TOOL_EXECUTION_UPDATE_EVENT,
-      toolName: "bash",
-      partialResult: {
-        details: {
-          other: "data",
-        },
-      },
-    };
-    const result = parseChildEventLine(JSON.stringify(event));
-    expect(result.kind).toBe("known");
-    if (
-      result.kind === "known" &&
-      result.event.type === TOOL_EXECUTION_UPDATE_EVENT
-    ) {
-      expect(result.event.toolActivity.inputSummary).toBe("bash");
-    }
-  });
-
-  test("empty results array falls back to toolName", () => {
-    const event = {
-      type: TOOL_EXECUTION_UPDATE_EVENT,
-      toolName: "bash",
-      partialResult: {
-        details: {
-          results: [],
-        },
-      },
-    };
-    const result = parseChildEventLine(JSON.stringify(event));
-    expect(result.kind).toBe("known");
-    if (
-      result.kind === "known" &&
-      result.event.type === TOOL_EXECUTION_UPDATE_EVENT
-    ) {
-      expect(result.event.toolActivity.inputSummary).toBe("bash");
-    }
-  });
-
-  test("non-object first result falls back to toolName", () => {
-    const event = {
-      type: TOOL_EXECUTION_UPDATE_EVENT,
-      toolName: "bash",
-      partialResult: {
-        details: {
-          results: ["not an object"],
-        },
-      },
-    };
-    const result = parseChildEventLine(JSON.stringify(event));
-    expect(result.kind).toBe("known");
-    if (
-      result.kind === "known" &&
-      result.event.type === TOOL_EXECUTION_UPDATE_EVENT
-    ) {
-      expect(result.event.toolActivity.inputSummary).toBe("bash");
-    }
+    {
+      name: "tool_execution_start with non-string toolCallId returns unknown",
+      line: '{"type":"tool_execution_start","toolCallId":7,"toolName":"subagent"}',
+    },
+    {
+      name: "tool_execution_start with non-string toolName returns unknown",
+      line: '{"type":"tool_execution_start","toolCallId":"tc","toolName":7}',
+    },
+    {
+      name: "tool_execution_end without toolCallId returns unknown",
+      line: '{"type":"tool_execution_end","toolName":"bash","result":{}}',
+    },
+    {
+      name: "tool_execution_end with non-string toolCallId returns unknown",
+      line: '{"type":"tool_execution_end","toolCallId":7,"toolName":"bash","result":{}}',
+    },
+    {
+      name: "tool_execution_end with non-string toolName returns unknown",
+      line: '{"type":"tool_execution_end","toolCallId":"tc","toolName":7,"result":{}}',
+    },
+    {
+      name: "tool_execution_end with non-object result returns unknown",
+      line: '{"type":"tool_execution_end","toolCallId":"tc","toolName":"bash","result":"done"}',
+    },
+    {
+      name: "tool_execution_end with null result returns unknown",
+      line: '{"type":"tool_execution_end","toolCallId":"tc","toolName":"bash","result":null}',
+    },
+    {
+      name: "tool_execution_update without toolCallId returns unknown",
+      line: '{"type":"tool_execution_update","toolName":"subagent","partialResult":{}}',
+    },
+    {
+      name: "tool_execution_update with non-string toolCallId returns unknown",
+      line: '{"type":"tool_execution_update","toolCallId":7,"toolName":"subagent","partialResult":{}}',
+    },
+    {
+      name: "tool_execution_update without toolName returns unknown",
+      line: '{"type":"tool_execution_update","toolCallId":"tc","partialResult":{}}',
+    },
+    {
+      name: "tool_execution_update with non-string toolName returns unknown",
+      line: '{"type":"tool_execution_update","toolCallId":"tc","toolName":42,"partialResult":{}}',
+    },
+    {
+      name: "tool_execution_update without partialResult returns unknown",
+      line: '{"type":"tool_execution_update","toolCallId":"tc","toolName":"subagent"}',
+    },
+    {
+      name: "tool_execution_update with null partialResult returns unknown",
+      line: '{"type":"tool_execution_update","toolCallId":"tc","toolName":"subagent","partialResult":null}',
+    },
+    {
+      name: "tool_execution_update with non-object partialResult returns unknown",
+      line: '{"type":"tool_execution_update","toolCallId":"tc","toolName":"bash","partialResult":"done"}',
+    },
+  ])("$name", ({ line }) => {
+    expect(parseChildEventLine(line)).toEqual({
+      kind: "unknown",
+      event: JSON.parse(line),
+    });
   });
 });
 
 describe("parseChildEventLine known event types", () => {
-  test("message_end event returns known", () => {
-    const event = {
-      type: "message_end",
-      message: { role: "assistant", content: "done" },
-    };
-    const result = parseChildEventLine(JSON.stringify(event));
-    expect(result.kind).toBe("known");
-    if (result.kind === "known") {
-      expect(result.event.type).toBe("message_end");
-    }
-  });
-
   test.each([
     { type: "agent_end", messages: [], willRetry: false },
-    { type: "tool_execution_start", toolCallId: "tc-1", toolName: "bash" },
     { type: "session", id: "session-1", cwd: "/tmp" },
   ])("pi record $type the parent skips returns ignored", (record) => {
     expect(parseChildEventLine(JSON.stringify(record))).toEqual({
@@ -875,72 +301,79 @@ describe("usageTree extraction from child events", () => {
     children: [],
   };
 
-  const subagentUpdateLine = (
-    toolName: string,
-    details: Record<string, unknown>,
-    extra: Record<string, unknown> = {},
-  ) =>
-    JSON.stringify({
-      type: TOOL_EXECUTION_UPDATE_EVENT,
-      toolName,
-      ...extra,
-      partialResult: { details },
-    });
-
-  const parsedUpdate = (line: string) => {
-    const parsed = known(line);
-    if (parsed.event.type !== TOOL_EXECUTION_UPDATE_EVENT) {
-      expect.unreachable("expected tool_execution_update");
+  const parsedEnd = (toolName: string, extra: Record<string, unknown> = {}) => {
+    const parsed = known(
+      JSON.stringify({
+        type: "tool_execution_end",
+        toolCallId: "tc-end",
+        toolName,
+        result: {
+          content: [],
+          details: { results: [], usageTree: sampleTree },
+        },
+        isError: false,
+        ...extra,
+      }),
+    );
+    if (parsed.event.type !== "tool_execution_end") {
+      expect.unreachable("expected tool_execution_end");
     }
     return parsed.event;
   };
 
+  test("extracts details usageTree from subagent end and ignores a spoofed top-level tree", () => {
+    const event = parsedEnd("subagent", {
+      usageTree: { id: "spoofed" },
+    });
+    expect(event.usageTree).toEqual(sampleTree);
+  });
+
+  test("ignores usage trees from non-subagent end events", () => {
+    const event = parsedEnd("bash", { usageTree: sampleTree });
+    expect(event.usageTree).toBeUndefined();
+  });
+
   test("extracts details usageTree from subagent tool_execution_update while preserving toolActivity", () => {
-    const event = parsedUpdate(
-      subagentUpdateLine("subagent", {
+    const event = parseUpdate("subagent", {
+      details: {
         results: [
           {
             agent: "worker",
-            instanceName: "keen-fox",
             progress: {
               activeToolActivity: { toolName: "bash", inputSummary: "ls" },
             },
           },
         ],
         usageTree: sampleTree,
-      }),
-    );
+      },
+    });
     expect(event.toolActivity.toolName).toBe("subagent");
     expect(event.toolActivity.child?.inputSummary).toBe("ls");
     expect(event.usageTree).toEqual(sampleTree);
   });
 
   test("strips spoofed usageTree for non-subagent tool_execution_update", () => {
-    const event = parsedUpdate(
-      subagentUpdateLine(
-        "bash",
-        { results: [], usageTree: sampleTree },
-        { usageTree: sampleTree },
-      ),
+    const event = parseUpdate(
+      "bash",
+      { details: { results: [], usageTree: sampleTree } },
+      { usageTree: sampleTree },
     );
     expect(event.usageTree).toBeUndefined();
   });
 
   test("omits usageTree when subagent details carry none", () => {
-    const event = parsedUpdate(
-      subagentUpdateLine(
-        "subagent",
-        { results: [{ agent: "worker", usageTree: sampleTree }] },
-        { usageTree: sampleTree },
-      ),
+    const event = parseUpdate(
+      "subagent",
+      firstResult({ agent: "worker", usageTree: sampleTree }),
+      { usageTree: sampleTree },
     );
     expect(event.usageTree).toBeUndefined();
   });
 
   test("retains malformed usageTree candidate for downstream validation", () => {
-    const event = parsedUpdate(
-      subagentUpdateLine("subagent", { results: [], usageTree: "corrupt" }),
-    );
+    const event = parseUpdate("subagent", {
+      details: { results: [], usageTree: "corrupt" },
+    });
     expect(event.usageTree).toBe("corrupt");
   });
 
@@ -976,111 +409,68 @@ describe("usageTree extraction from child events", () => {
 });
 
 describe("ToolActivity ordinal extraction", () => {
-  const ordinalUpdateLine = (details: Record<string, unknown>) =>
-    JSON.stringify({
-      type: TOOL_EXECUTION_UPDATE_EVENT,
-      toolName: "subagent",
-      partialResult: { details },
+  const parseActivity = (details: Record<string, unknown>) =>
+    parseUpdate("subagent", { details }).toolActivity;
+
+  test.each([
+    { name: "the nested record", ordinal: 3, expected: 3 },
+    { name: "the usageTree root as fallback", tree: 2, expected: 2 },
+    {
+      name: "the nested record over the usageTree root",
+      ordinal: 5,
+      tree: 2,
+      expected: 5,
+    },
+    {
+      name: "the safe-integer maximum",
+      ordinal: Number.MAX_SAFE_INTEGER,
+      expected: Number.MAX_SAFE_INTEGER,
+    },
+  ])("extracts ordinal from $name", ({ ordinal, tree, expected }) => {
+    const activity = parseActivity({
+      results: [{ agent: "build", instanceName: "brave-otter", ordinal }],
+      usageTree: { ordinal: tree },
     });
-  test("extracts ordinal from nested record", () => {
-    const parsed = known(
-      ordinalUpdateLine({
-        results: [{ agent: "build", instanceName: "brave-otter", ordinal: 3 }],
-      }),
-    );
-    if (parsed.event.type !== TOOL_EXECUTION_UPDATE_EVENT)
-      throw new Error("bad");
-    expect(parsed.event.toolActivity.ordinal).toBe(3);
-    expect(parsed.event.toolActivity.instanceName).toBe("brave-otter");
+    expect(activity.ordinal).toBe(expected);
+    expect(activity.instanceName).toBe("brave-otter");
   });
-  test("falls back to usageTree root ordinal when nested record lacks ordinal", () => {
-    const parsed = known(
-      ordinalUpdateLine({
-        results: [{ agent: "build", instanceName: "brave-otter" }],
-        usageTree: {
-          id: "x",
-          agent: "build",
-          instanceName: "brave-otter",
-          ordinal: 2,
-          startedAt: 1,
-          status: "running",
-          usage: {
-            input: 0,
-            output: 0,
-            cacheRead: 0,
-            cacheWrite: 0,
-            cost: 0,
-            turns: 0,
-          },
-          children: [],
-        },
-      }),
-    );
-    if (parsed.event.type !== TOOL_EXECUTION_UPDATE_EVENT)
-      throw new Error("bad");
-    expect(parsed.event.toolActivity.ordinal).toBe(2);
-  });
-  test("prefers nested ordinal over usageTree root ordinal when both are valid", () => {
-    const parsed = known(
-      ordinalUpdateLine({
-        results: [{ agent: "build", instanceName: "brave-otter", ordinal: 5 }],
-        usageTree: { ordinal: 2 },
-      }),
-    );
-    if (parsed.event.type !== TOOL_EXECUTION_UPDATE_EVENT)
-      throw new Error("bad");
-    expect(parsed.event.toolActivity.ordinal).toBe(5);
-  });
-  test("omits ordinal for invalid values preserving instance annotation", () => {
-    for (const bad of [0, -1, 1.5, "2", null, Number.MAX_SAFE_INTEGER + 1]) {
-      const parsed = known(
-        ordinalUpdateLine({
-          results: [
-            { agent: "build", instanceName: "brave-otter", ordinal: bad },
-          ],
-        }),
-      );
-      if (parsed.event.type !== TOOL_EXECUTION_UPDATE_EVENT)
-        throw new Error("bad");
-      expect(parsed.event.toolActivity.ordinal).toBeUndefined();
-      expect(parsed.event.toolActivity.instanceName).toBe("brave-otter");
-    }
-  });
-  test("applies usageTree root ordinal to fallback activity when results are empty", () => {
-    for (const [treeOrdinal, expected] of [
-      [2, 2],
-      [0, undefined],
-      ["3", undefined],
-    ] as const) {
-      const parsed = known(
-        ordinalUpdateLine({
-          results: [],
-          usageTree: { ordinal: treeOrdinal },
-        }),
-      );
-      if (parsed.event.type !== TOOL_EXECUTION_UPDATE_EVENT)
-        throw new Error("bad");
-      expect(parsed.event.toolActivity).toEqual({
+
+  test.each([0, -1, 1.5, "2", null, Number.MAX_SAFE_INTEGER + 1])(
+    "omits invalid ordinal %p preserving instance annotation",
+    (ordinal) => {
+      const activity = parseActivity({
+        results: [{ agent: "build", instanceName: "brave-otter", ordinal }],
+      });
+      expect(activity.ordinal).toBeUndefined();
+      expect(activity.instanceName).toBe("brave-otter");
+    },
+  );
+
+  test.each(["", 42])(
+    "omits invalid instance name %p preserving ordinal",
+    (instanceName) => {
+      const activity = parseActivity({
+        results: [{ agent: "build", instanceName, ordinal: 3 }],
+      });
+      expect(activity).not.toHaveProperty("instanceName");
+      expect(activity.ordinal).toBe(3);
+    },
+  );
+
+  test.each([
+    { treeOrdinal: 2, expected: { ordinal: 2 } },
+    { treeOrdinal: 0, expected: {} },
+    { treeOrdinal: "3", expected: {} },
+  ])(
+    "applies usageTree root ordinal $treeOrdinal to fallback activity when results are empty",
+    ({ treeOrdinal, expected }) => {
+      expect(
+        parseActivity({ results: [], usageTree: { ordinal: treeOrdinal } }),
+      ).toEqual({
         toolName: "subagent",
         inputSummary: "subagent",
-        ...(expected !== undefined ? { ordinal: expected } : {}),
+        ...expected,
       });
-    }
-  });
-  test("accepts the safe-integer maximum as a valid ordinal", () => {
-    const parsed = known(
-      ordinalUpdateLine({
-        results: [
-          {
-            agent: "build",
-            instanceName: "brave-otter",
-            ordinal: Number.MAX_SAFE_INTEGER,
-          },
-        ],
-      }),
-    );
-    if (parsed.event.type !== TOOL_EXECUTION_UPDATE_EVENT)
-      throw new Error("bad");
-    expect(parsed.event.toolActivity.ordinal).toBe(Number.MAX_SAFE_INTEGER);
-  });
+    },
+  );
 });

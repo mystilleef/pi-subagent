@@ -15,6 +15,8 @@ import {
   emitBashToolCall,
   emitDoneWithComplete,
   emitMessageEnd,
+  emitToolExecutionEnd,
+  emitToolExecutionStart,
   getSubagentTool,
   installFakePi,
   makeAssistantMessage,
@@ -161,8 +163,10 @@ test("hostOnUpdate is called when fingerprint changes between updates", async ()
   await installFakePi(
     binDir,
     `#!/bin/sh
+${emitToolExecutionStart("sub-update", "subagent")}
 printf '%s\\n' ${shellQuote(line1)}
 printf '%s\\n' ${shellQuote(line2)}
+${emitToolExecutionEnd("sub-update", "subagent")}
 ${emitAgentEnd()}
 exit 0
 `,
@@ -404,6 +408,7 @@ function makeSubagentSnapshotUpdateLine(
 ): string {
   return serializeChildRecord({
     type: "tool_execution_update",
+    toolCallId: "tc-sub-1",
     toolName: "subagent",
     partialResult: {
       content: [{ type: "text", text: preview }],
@@ -465,7 +470,9 @@ test.each([
     ).join("\n");
     const { tool, cwd } = await setupTest({
       piScript: `#!/bin/sh
+${emitToolExecutionStart("sub-update", "subagent")}
 ${repeated}
+${emitToolExecutionEnd("sub-update", "subagent")}
 ${emitDoneWithComplete()}
 ${emitAgentEnd()}
 exit 0
@@ -524,6 +531,8 @@ test("distinct progress events reach callback despite deduplication guard", asyn
     binDir,
     `#!/bin/sh
 ${emitBashToolCall("tc-1")}
+${emitToolExecutionStart("tc-1", "bash", { command: "ls" })}
+${emitToolExecutionEnd("tc-1", "bash")}
 ${emitMessageEnd({
   role: "assistant",
   content: [
@@ -537,6 +546,8 @@ ${emitMessageEnd({
     },
   ],
 })}
+${emitToolExecutionStart("tc-2", "read", { path: "file.txt" })}
+${emitToolExecutionEnd("tc-2", "read")}
 ${emitDoneWithComplete()}
 ${emitAgentEnd()}
 exit 0
@@ -716,9 +727,11 @@ test("hostOnUpdate delivers snapshot-only usageTree changes and deduplicates ide
   const { tool, cwd } = await setupTest({
     sendMessage: (msg) => sentMessages.push(msg),
     piScript: `#!/bin/sh
+${emitToolExecutionStart("tc-sub-1", "subagent", { agent: "worker" })}
 printf '%s\\n' ${shellQuote(line1)}
 printf '%s\\n' ${shellQuote(line2Duplicate)}
 printf '%s\\n' ${shellQuote(line3SnapshotOnly)}
+${emitToolExecutionEnd("tc-sub-1", "subagent")}
 ${emitAgentEnd()}
 exit 0
 `,
@@ -734,9 +747,17 @@ exit 0
   );
   await waitForSentMessageCount(sentMessages, 2);
 
-  expect(hostUpdates).toHaveLength(2);
-  expect(hostUpdates[0]?.details.usageTree?.children[0]?.usage.input).toBe(10);
-  expect(hostUpdates[1]?.details.usageTree?.children[0]?.usage.input).toBe(40);
+  const snapshotUpdates = hostUpdates.filter((update) => {
+    const content = update.content[0];
+    return content?.type === "text" && content.text.includes("bash: ls");
+  });
+  expect(snapshotUpdates).toHaveLength(2);
+  expect(snapshotUpdates[0]?.details.usageTree?.children[0]?.usage.input).toBe(
+    10,
+  );
+  expect(snapshotUpdates[1]?.details.usageTree?.children[0]?.usage.input).toBe(
+    40,
+  );
 });
 
 test("later current snapshot repairs missed intermediate updates via wholesale replacement", async () => {
@@ -839,7 +860,9 @@ test("later current snapshot repairs missed intermediate updates via wholesale r
   const { tool, cwd } = await setupTest({
     sendMessage: (msg) => sentMessages.push(msg),
     piScript: `#!/bin/sh
+${emitToolExecutionStart("tc-sub-1", "subagent", { agent: "worker" })}
 printf '%s\\n' ${shellQuote(updateLine)}
+${emitToolExecutionEnd("tc-sub-1", "subagent")}
 printf '%s\\n' ${shellQuote(terminalMessageLine)}
 ${emitAgentEnd()}
 exit 0
@@ -856,8 +879,17 @@ exit 0
   );
   await waitForSentMessageCount(sentMessages, 2);
 
-  expect(hostUpdates).toHaveLength(2);
-  const deliveredChild = hostUpdates[1]?.details.usageTree?.children[0];
+  expect(
+    hostUpdates.some((update) => {
+      const content = update.content[0];
+      return content?.type === "text" && content.text.includes("bash: step 1");
+    }),
+  ).toBe(true);
+  const repairedUpdates = hostUpdates.filter(
+    (update) => update.details.usageTree?.children[0]?.children?.length === 1,
+  );
+  expect(repairedUpdates).toHaveLength(1);
+  const deliveredChild = repairedUpdates[0]?.details.usageTree?.children[0];
   expect(deliveredChild?.status).toBe("success");
   expect(deliveredChild?.usage.input).toBe(55);
   expect(deliveredChild?.children).toHaveLength(1);

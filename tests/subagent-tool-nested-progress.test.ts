@@ -17,6 +17,8 @@ import {
   emitBashToolCall,
   emitDoneWithComplete,
   emitMessageEnd,
+  emitToolExecutionEnd,
+  emitToolExecutionStart,
   getSubagentTool,
   installFakePi,
   makeBareCtx,
@@ -83,8 +85,10 @@ test("tool_execution_update from subagent tool surfaces grandchild preview in pa
     binDir,
     `#!/bin/sh
 printf '%s\n' ${shellQuote(SUBAGENT_CALL_LINE)}
+${emitToolExecutionStart("sub-native-1", "subagent", { agent: "build", task: "compile" })}
 printf '%s\n' ${shellQuote(toolUpdateLine)}
 until [ -f ${shellQuote(sentinel)} ]; do sleep 0.02; done
+${emitToolExecutionEnd("sub-native-1", "subagent")}
 printf '%s\n' ${shellQuote(NESTED_FINAL_LINE)}
 ${emitAgentEnd()}
 exit 0
@@ -108,7 +112,9 @@ exit 0
   expect(state?.activeToolActivity?.child?.inputSummary).toBe(
     "bash: make build",
   );
-  expect(state?.lastToolPreview).toContain("bash: make build");
+  expect(state?.lastToolPreview).toBe(
+    "subagent: build swift-otter - bash: make build",
+  );
   await writeFile(sentinel, "continue");
   await waitForSentMessageCount(sentMessages, 2);
   expect(getProgressState(requestId)?.status).toBe("success");
@@ -126,8 +132,10 @@ test("tool_execution_update for a non-subagent tool updates parent activity", as
     binDir,
     `#!/bin/sh
 printf '%s\n' ${shellQuote(SUBAGENT_CALL_LINE)}
+${emitToolExecutionStart("sub-update", "bash", { command: "ls" })}
 printf '%s\n' ${shellQuote(bashUpdateLine)}
 until [ -f ${shellQuote(sentinel)} ]; do sleep 0.02; done
+${emitToolExecutionEnd("sub-update", "bash")}
 printf '%s\n' ${shellQuote(NESTED_FINAL_LINE)}
 ${emitAgentEnd()}
 exit 0
@@ -157,11 +165,15 @@ exit 0
 test("orchestrated path preserves nested activity across fallback child status updates", async () => {
   const sentMessages: SendMessageArg[] = [];
   const { binDir, cwd } = await setupFakePi();
+  const sentinel = path.join(cwd, "continue");
   await installFakePi(
     binDir,
     `#!/bin/sh
+${emitToolExecutionStart("sub-update", "subagent")}
 printf '%s\n' ${shellQuote(makeSubagentToolUpdateLine("Reading config.ts"))}
 ${emitBashToolCall("tc-1")}
+until [ -f ${shellQuote(sentinel)} ]; do sleep 0.02; done
+${emitToolExecutionEnd("sub-update", "subagent")}
 ${emitDoneWithComplete()}
 ${emitAgentEnd()}
 exit 0
@@ -170,56 +182,20 @@ exit 0
   const tool = getSubagentTool({
     sendMessage: (msg) => sentMessages.push(msg),
   });
-  await runTool(
-    tool,
-    { agent: "hang", task: "preserve nested" },
-    makeBareCtx(cwd),
-  );
-  await waitForSentMessageCount(sentMessages, 2);
+  const progress = progressRenderBarrier(makeBareCtx(cwd));
+  await runTool(tool, { agent: "hang", task: "preserve nested" }, progress.ctx);
+  await waitForSentMessage(sentMessages);
   const requestId = requestIdOf(sentMessages);
-  const state = getProgressState(requestId);
-  expect(state?.status).toBe("success");
-  expect(state?.toolCount).toBeGreaterThanOrEqual(1);
-});
-
-test("orchestrated path: fresh child tool call supersedes preserved nested activity", async () => {
-  const sentMessages: SendMessageArg[] = [];
-  const { binDir, cwd } = await setupFakePi();
-  await installFakePi(
-    binDir,
-    `#!/bin/sh
-printf '%s\n' ${shellQuote(makeSubagentToolUpdateLine("Scanning files"))}
-${emitMessageEnd({
-  role: "assistant",
-  content: [
-    {
-      type: "toolCall",
-      name: "bash",
-      id: "tc-fresh",
-      arguments: {
-        command: "cat file.ts",
-      },
-    },
-  ],
-})}
-${emitDoneWithComplete()}
-${emitAgentEnd()}
-exit 0
-`,
+  await progress.when(
+    () => getProgressState(requestId)?.toolCount === 1,
+    "child tool call counted",
   );
-  const tool = getSubagentTool({
-    sendMessage: (msg) => sentMessages.push(msg),
-  });
-  await runTool(
-    tool,
-    { agent: "hang", task: "fresh tool wins" },
-    makeBareCtx(cwd),
-  );
+  expect(
+    getProgressState(requestId)?.activeToolActivity?.child?.inputSummary,
+  ).toBe("Reading config.ts");
+  await writeFile(sentinel, "continue");
   await waitForSentMessageCount(sentMessages, 2);
-  const requestId = requestIdOf(sentMessages);
-  const state = getProgressState(requestId);
-  expect(state?.status).toBe("success");
-  expect(state?.toolCount).toBeGreaterThanOrEqual(1);
+  expect(getProgressState(requestId)?.status).toBe("success");
 });
 
 test("orchestrated path: terminal progress clears preserved nested activity", async () => {
@@ -228,7 +204,9 @@ test("orchestrated path: terminal progress clears preserved nested activity", as
   await installFakePi(
     binDir,
     `#!/bin/sh
+${emitToolExecutionStart("sub-update", "subagent")}
 printf '%s\n' ${shellQuote(makeSubagentToolUpdateLine("Reading config.ts"))}
+${emitToolExecutionEnd("sub-update", "subagent")}
 ${emitMessageEnd({
   role: "assistant",
   content: [
@@ -274,7 +252,7 @@ exit 0
   expect(state?.lastToolPreview).toBeUndefined();
 });
 
-test("patchProgressFromDetails: tool-result message_end returns the preview to the parent call", async () => {
+test("patchProgressFromDetails: delayed tool result does not revive a closed call", async () => {
   const sentMessages: SendMessageArg[] = [];
   const { binDir, cwd } = await setupFakePi();
   const sentinel = path.join(cwd, "continue");
@@ -330,8 +308,10 @@ test("patchProgressFromDetails: tool-result message_end returns the preview to t
     binDir,
     `#!/bin/sh
 printf '%s\n' ${shellQuote(subagentCallLine)}
+${emitToolExecutionStart("sub-nested-1", "subagent", { agent: "build", task: "compile" })}
 printf '%s\n' ${shellQuote(nestedLine)}
 until [ -f ${shellQuote(nestedSeen)} ]; do sleep 0.02; done
+${emitToolExecutionEnd("sub-nested-1", "subagent")}
 printf '%s\n' ${shellQuote(nestedResultLine)}
 until [ -f ${shellQuote(sentinel)} ]; do sleep 0.02; done
 printf '%s\n' ${shellQuote(NESTED_FINAL_LINE)}
@@ -353,74 +333,20 @@ exit 0
     "nested tool activity surfaces",
   );
   await writeFile(nestedSeen, "continue");
-  await progress.when(
-    () => getProgressState(requestId)?.lastToolPreview === "subagent: build",
-    "preview returns to the parent call",
-  );
-  expect(getProgressState(requestId)?.activeToolActivity).toEqual({
-    toolName: "subagent",
-    inputSummary: "subagent: build",
-  });
+  await progress.when(() => {
+    const state = getProgressState(requestId);
+    const children = queryInstanceUsage(requestId)?.instance.children;
+    return (
+      state?.activeToolActivity === undefined &&
+      state?.lastToolPreview === undefined &&
+      children?.some((child) => child.id === "nested-build") === true
+    );
+  }, "delayed result clears activity and delivers usage");
+  expect(getProgressState(requestId)?.activeToolActivity).toBeUndefined();
+  expect(getProgressState(requestId)?.lastToolPreview).toBeUndefined();
   expect(
     queryInstanceUsage(requestId)?.instance.children.map((child) => child.id),
   ).toEqual(["nested-build"]);
-  await writeFile(sentinel, "continue");
-  await waitForSentMessageCount(sentMessages, 2);
-  expect(getProgressState(requestId)?.status).toBe("success");
-});
-
-test("patchProgressFromDetails: nested activity preview shows friendly instance label", async () => {
-  const sentMessages: SendMessageArg[] = [];
-  const { binDir, cwd } = await setupFakePi();
-  const sentinel = path.join(cwd, "continue");
-  const subagentCallLine = serializeChildRecord({
-    type: "message_end",
-    message: {
-      role: "assistant",
-      content: [
-        {
-          type: "toolCall",
-          name: "subagent",
-          id: "sub-nested-label",
-          arguments: { agent: "build", task: "compile" },
-        },
-      ],
-    },
-  });
-  const nestedLine = makeSubagentToolUpdateLine("bash: make build", {
-    instanceName: "able-falcon",
-    toolCallId: "sub-nested-label",
-  });
-  await installFakePi(
-    binDir,
-    `#!/bin/sh
-printf '%s\n' ${shellQuote(subagentCallLine)}
-printf '%s\n' ${shellQuote(nestedLine)}
-until [ -f ${shellQuote(sentinel)} ]; do sleep 0.02; done
-printf '%s\n' ${shellQuote(NESTED_FINAL_LINE)}
-${emitAgentEnd()}
-exit 0
-`,
-  );
-  const tool = getSubagentTool({
-    sendMessage: (msg) => sentMessages.push(msg),
-  });
-  const progress = progressRenderBarrier(makeBareCtx(cwd));
-  await runTool(tool, { agent: "hang", task: "nested label" }, progress.ctx);
-  await waitForSentMessage(sentMessages);
-  const requestId = requestIdOf(sentMessages);
-  await progress.when(
-    () =>
-      getProgressState(requestId)?.lastToolPreview ===
-      "subagent: build able-falcon - bash: make build",
-    "nested activity preview shows friendly instance label",
-  );
-  expect(getProgressState(requestId)?.lastToolPreview).toBe(
-    "subagent: build able-falcon - bash: make build",
-  );
-  expect(getProgressState(requestId)?.activeToolActivity?.instanceName).toBe(
-    "able-falcon",
-  );
   await writeFile(sentinel, "continue");
   await waitForSentMessageCount(sentMessages, 2);
   expect(getProgressState(requestId)?.status).toBe("success");
@@ -432,8 +358,10 @@ test("orchestrated path: result detail shape remains compatible with preserved n
   await installFakePi(
     binDir,
     `#!/bin/sh
+${emitToolExecutionStart("sub-update", "subagent")}
 printf '%s\n' ${shellQuote(makeSubagentToolUpdateLine("Reading config.ts"))}
 ${emitBashToolCall("tc-1")}
+${emitToolExecutionEnd("sub-update", "subagent")}
 ${emitMessageEnd({
   role: "assistant",
   content: [
@@ -476,8 +404,10 @@ test("parallel sibling and grandchild snapshots attach by id independently of si
   const sentMessages: SendMessageArg[] = [];
   const { binDir, cwd } = await setupFakePi();
   const sentinel = path.join(cwd, "continue");
+  const siblingSentinel = path.join(cwd, "sibling-continue");
 
   const makeChildUpdate = (
+    toolCallId: string,
     agent: string,
     instanceName: string,
     activitySummary: string,
@@ -485,6 +415,7 @@ test("parallel sibling and grandchild snapshots attach by id independently of si
   ) =>
     serializeChildRecord({
       type: "tool_execution_update",
+      toolCallId,
       toolName: "subagent",
       partialResult: {
         content: [{ type: "text", text: activitySummary }],
@@ -580,9 +511,22 @@ test("parallel sibling and grandchild snapshots attach by id independently of si
     ],
   };
 
-  const u1 = makeChildUpdate("explorer", "able-fox", "bash: find", sibAInitial);
-  const u2 = makeChildUpdate("worker", "bold-owl", "bash: build", sibB);
+  const u1 = makeChildUpdate(
+    "sub-native-1",
+    "explorer",
+    "able-fox",
+    "bash: find",
+    sibAInitial,
+  );
+  const u2 = makeChildUpdate(
+    "sub-native-2",
+    "worker",
+    "bold-owl",
+    "bash: build",
+    sibB,
+  );
   const u3 = makeChildUpdate(
+    "sub-native-1",
     "explorer",
     "able-fox",
     "bash: done",
@@ -595,11 +539,16 @@ test("parallel sibling and grandchild snapshots attach by id independently of si
     binDir,
     `#!/bin/sh
 printf '%s\\n' ${shellQuote(SUBAGENT_CALL_LINE)}
+${emitToolExecutionStart("sub-native-1", "subagent", { agent: "explorer" })}
+${emitToolExecutionStart("sub-native-2", "subagent", { agent: "worker" })}
 printf '%s\\n' ${shellQuote(u1)}
 printf '%s\\n' ${shellQuote(u2)}
 printf '%s\\n' ${shellQuote(u3)}
 printf '%s\\n' ${shellQuote(u4)}
 until [ -f ${shellQuote(sentinel)} ]; do sleep 0.02; done
+${emitToolExecutionEnd("sub-native-1", "subagent")}
+until [ -f ${shellQuote(siblingSentinel)} ]; do sleep 0.02; done
+${emitToolExecutionEnd("sub-native-2", "subagent")}
 printf '%s\\n' ${shellQuote(NESTED_FINAL_LINE)}
 ${emitAgentEnd()}
 exit 0
@@ -628,7 +577,7 @@ exit 0
     );
   }, "both parallel siblings and grandchild retained in ledger");
 
-  // Single visible activity slot reflects latest update while ledger keeps both siblings.
+  // The oldest subagent holds the single visible slot while both ledger trees update.
   const state = getProgressState(requestId);
   expect(state?.activeToolActivity?.instanceName).toBe("able-fox");
 
@@ -641,6 +590,19 @@ exit 0
   expect(liveQuery?.rollup.usage.input).toBe(55);
 
   await writeFile(sentinel, "continue");
+  await progress.when(
+    () =>
+      getProgressState(requestId)?.activeToolActivity?.instanceName ===
+      "bold-owl",
+    "oldest sibling handoff exposes the surviving delegate",
+  );
+  expect(getProgressState(requestId)?.activeToolActivity).toMatchObject({
+    toolName: "subagent",
+    instanceName: "bold-owl",
+    child: { inputSummary: "bash: build" },
+  });
+
+  await writeFile(siblingSentinel, "continue");
   await waitForSentMessageCount(sentMessages, 2);
 
   // Terminal transition reconciles still-running sib-b to cancelled.
@@ -682,6 +644,7 @@ test("rejects invalid boundary usageTrees and tolerates snapshot-less subagent c
   const makeUpdateWithRawTree = (usageTree: unknown) =>
     serializeChildRecord({
       type: "tool_execution_update",
+      toolCallId: "sub-native-1",
       toolName: "subagent",
       partialResult: {
         content: [{ type: "text", text: "running" }],
@@ -771,13 +734,17 @@ test("rejects invalid boundary usageTrees and tolerates snapshot-less subagent c
     binDir,
     `#!/bin/sh
 printf '%s\\n' ${shellQuote(SUBAGENT_CALL_LINE)}
+${emitToolExecutionStart("sub-native-1", "subagent", { agent: "build" })}
 printf '%s\\n' ${shellQuote(goodUpdate)}
 printf '%s\\n' ${shellQuote(badMalformed)}
 printf '%s\\n' ${shellQuote(badSensitive)}
 printf '%s\\n' ${shellQuote(badDuplicateNested)}
 printf '%s\\n' ${shellQuote(badDuplicateSibling)}
 printf '%s\\n' ${shellQuote(badSessionId)}
+${emitToolExecutionEnd("sub-native-1", "subagent")}
+${emitToolExecutionStart("sub-plain", "subagent")}
 printf '%s\\n' ${shellQuote(snapshotLessUpdate)}
+${emitToolExecutionEnd("sub-plain", "subagent")}
 printf '%s\\n' ${shellQuote(snapshotLessToolResult)}
 printf '%s\\n' ${shellQuote(NESTED_FINAL_LINE)}
 ${emitAgentEnd()}

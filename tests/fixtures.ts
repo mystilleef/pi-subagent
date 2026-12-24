@@ -385,6 +385,34 @@ export function emitBashToolCall(id: string): string {
   });
 }
 
+/** Emit the start half of a direct child tool execution. */
+export function emitToolExecutionStart(
+  toolCallId: string,
+  toolName: string,
+  args: Record<string, unknown> = {},
+): string {
+  return emitChildRecord({
+    type: "tool_execution_start",
+    toolCallId,
+    toolName,
+    args,
+  });
+}
+
+/** Emit the end half of a direct child tool execution. */
+export function emitToolExecutionEnd(
+  toolCallId: string,
+  toolName: string,
+): string {
+  return emitChildRecord({
+    type: "tool_execution_end",
+    toolCallId,
+    toolName,
+    result: { content: [], details: { results: [] } },
+    isError: false,
+  });
+}
+
 export type SendMessageArg = Parameters<ExtensionAPI["sendMessage"]>[0];
 
 /**

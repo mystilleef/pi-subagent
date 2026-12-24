@@ -2528,6 +2528,7 @@ exit 0
       piScript: `#!/bin/sh
 ${emitChildRecord({
   type: "tool_execution_update",
+  toolCallId: "tc-nested",
   toolName: "subagent",
   partialResult: {
     content: [

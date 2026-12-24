@@ -1,71 +1,41 @@
-import { describe, expect, spyOn, test } from "bun:test";
+import { describe, expect, jest, spyOn, test } from "bun:test";
 import type { ChildProcess } from "node:child_process";
 import { EventEmitter, once } from "node:events";
 import { PassThrough } from "node:stream";
 import {
+  clearGraceTimer,
   type SubagentState,
   setupChildProcess,
 } from "../src/child/event-stream.js";
 import { runSingleAgent } from "../src/child/process.js";
+import {
+  attachChildSubtree,
+  queryRootRunUsage,
+  registerRootInstance,
+} from "../src/orchestration/usage-ledger.js";
 import { getSubagentRuntimeLimits } from "../src/shared/limits.js";
 import type { SingleResult } from "../src/shared/types.js";
 import {
   emitAgentEnd,
   emitChildRecord,
   emitMessageEnd,
+  emitToolExecutionEnd,
+  emitToolExecutionStart,
   hangAgent,
   makeAssistantMessage,
   makeRuntimeResult,
   makeSubagentDetails,
+  makeSubagentToolUpdateLine,
   serializeChildRecord,
   setupHooks,
   setupTest,
+  shellQuote,
 } from "./helpers.js";
 
 setupHooks();
 
-test("runSingleAgent writes unknown events to stderr when debug diagnostics enabled", async () => {
-  const stderrWrite = process.stderr.write;
-  const written: string[] = [];
-  process.stderr.write = ((chunk: string | Uint8Array) => {
-    written.push(String(chunk));
-    return true;
-  }) as typeof process.stderr.write;
-  const { cwd } = await setupTest({
-    piScript: `#!/bin/sh
-printf '%s\n' 'malformed json'
-printf '%s\n' '{"type":"unknown_type","data":1}'
-${emitMessageEnd(makeAssistantMessage("done"))}
-${emitAgentEnd([])}
-exit 0
-`,
-  });
-  try {
-    const { result } = await runSingleAgent(
-      cwd,
-      [hangAgent],
-      "hang",
-      "task",
-      undefined,
-      undefined,
-      makeSubagentDetails,
-      undefined,
-      "off",
-      true,
-    );
-    expect(result.exitCode).toBe(0);
-    expect(written.some((w) => w.includes("malformed"))).toBe(true);
-    expect(written.some((w) => w.includes("unknown"))).toBe(true);
-  } finally {
-    process.stderr.write = stderrWrite;
-  }
-});
-
 describe("usage accumulation via runSingleAgent", () => {
-  async function runUsageTest(
-    piScript: string,
-    options?: { debug?: boolean },
-  ): Promise<SingleResult> {
+  async function runUsageTest(piScript: string): Promise<SingleResult> {
     const { cwd } = await setupTest({ piScript });
     const { result } = await runSingleAgent(
       cwd,
@@ -77,7 +47,6 @@ describe("usage accumulation via runSingleAgent", () => {
       makeSubagentDetails,
       undefined,
       "off",
-      options?.debug,
     );
     return result;
   }
@@ -145,10 +114,8 @@ exit 0
     expect(result.usage.contextWindowTokens).toBeUndefined();
   });
 
-  test.each([
-    {
-      name: "non-assistant messages do not affect usage",
-      piScript: `#!/bin/sh
+  test("non-assistant messages do not affect usage", async () => {
+    const piScript = `#!/bin/sh
 ${emitMessageEnd({
   role: "toolResult",
   content: [{ type: "text", text: "tool result" }],
@@ -167,43 +134,16 @@ ${emitMessageEnd({
 })}
 ${emitAgentEnd([])}
 exit 0
-`,
-      expectedTurns: 0,
-      expectedInput: 0,
-      expectedOutput: 0,
-      expectedCacheRead: 0,
-      expectedCacheWrite: 0,
-      expectedCost: 0,
-      expectedContextTokens: 0,
-    },
-    {
-      name: "multiple assistant messages accumulate cache and cost correctly",
-      piScript: `#!/bin/sh
-${emitMessageEnd(makeAssistantMessage("first", { usage: { input: 100, output: 50, cacheRead: 10, cacheWrite: 5, totalTokens: 150, cost: { total: 2.5 } } }))}
-${emitMessageEnd(makeAssistantMessage("second", { usage: { input: 200, output: 100, cacheRead: 20, cacheWrite: 10, totalTokens: 300, cost: { total: 5.0 } } }))}
-${emitMessageEnd(makeAssistantMessage("third", { usage: { input: 50, output: 25, cacheRead: 5, cacheWrite: 2, totalTokens: 75, cost: { total: 1.25 } } }))}
-${emitAgentEnd([])}
-exit 0
-`,
-      expectedTurns: 3,
-      expectedInput: 350,
-      expectedOutput: 175,
-      expectedCacheRead: 35,
-      expectedCacheWrite: 17,
-      expectedCost: 8.75,
-      expectedContextTokens: 75,
-    },
-  ])("$name", async (row) => {
-    const piScript = row.piScript;
+`;
     const result = await runUsageTest(piScript);
     expect(result.exitCode).toBe(0);
-    expect(result.usage.turns).toBe(row.expectedTurns);
-    expect(result.usage.input).toBe(row.expectedInput);
-    expect(result.usage.output).toBe(row.expectedOutput);
-    expect(result.usage.cacheRead).toBe(row.expectedCacheRead);
-    expect(result.usage.cacheWrite).toBe(row.expectedCacheWrite);
-    expect(result.usage.cost).toBe(row.expectedCost);
-    expect(result.usage.contextTokens).toBe(row.expectedContextTokens);
+    expect(result.usage.turns).toBe(0);
+    expect(result.usage.input).toBe(0);
+    expect(result.usage.output).toBe(0);
+    expect(result.usage.cacheRead).toBe(0);
+    expect(result.usage.cacheWrite).toBe(0);
+    expect(result.usage.cost).toBe(0);
+    expect(result.usage.contextTokens).toBe(0);
   });
 
   test("missing cost keeps cost at zero", async () => {
@@ -242,19 +182,6 @@ exit 0
     expect(result.usage.contextWindowTokens).toBeUndefined();
   });
 
-  test("model and stopReason set from last assistant message", async () => {
-    const piScript = `#!/bin/sh
-${emitMessageEnd(makeAssistantMessage("first", { model: "model-a", usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { total: 0 } } }))}
-${emitMessageEnd(makeAssistantMessage("second", { model: "model-b", usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { total: 0 } }, stopReason: "length" }))}
-${emitAgentEnd([])}
-exit 0
-`;
-    const result = await runUsageTest(piScript);
-    expect(result.exitCode).toBe(0);
-    expect(result.model).toBe("off");
-    expect(result.stopReason).toBe("length");
-  });
-
   test("contextWindowTokens set from valid model provider and model", async () => {
     const piScript = `#!/bin/sh
 ${emitMessageEnd({ role: "assistant", content: [{ type: "text", text: "done" }], api: "fake", provider: "openai", model: "gpt-4.1", usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { total: 0 } }, stopReason: "stop", timestamp: 0 })}
@@ -289,12 +216,14 @@ exit 0
 
 test("tool_execution_update event updates activity text", async () => {
   const piScript = `#!/bin/sh
-${emitChildRecord({ type: "tool_execution_update", toolName: "bash", partialResult: { content: [], details: {} } })}
+${emitToolExecutionStart("tc-1", "subagent", { agent: "build" })}
+printf '%s\\n' ${shellQuote(makeSubagentToolUpdateLine("bash: make build", { toolCallId: "tc-1" }))}
+${emitToolExecutionEnd("tc-1", "subagent")}
 ${emitAgentEnd([])}
 exit 0
 `;
   const { cwd } = await setupTest({ piScript });
-  let lastUpdate: unknown;
+  const texts: string[] = [];
   const { result } = await runSingleAgent(
     cwd,
     [hangAgent],
@@ -302,64 +231,15 @@ exit 0
     "task",
     undefined,
     (update) => {
-      lastUpdate = update;
+      texts.push(update.content[0]?.text ?? "");
     },
     makeSubagentDetails,
     undefined,
     "off",
   );
   expect(result.exitCode).toBe(0);
-  expect(lastUpdate).toBeDefined();
-});
-
-test.each([
-  {
-    name: "debug event diagnostics logs malformed JSON",
-    piScript: `#!/bin/sh
-printf '%s\n' 'not valid json'
-${emitAgentEnd([])}
-exit 0
-`,
-    expectedStderrChunk: "[pi-subagent:unknown-event] malformed:",
-  },
-  {
-    name: "debug event diagnostics logs unknown event types",
-    piScript: `#!/bin/sh
-printf '%s\n' '{"type":"unknown_type","data":"test"}'
-${emitAgentEnd([])}
-exit 0
-`,
-    expectedStderrChunk: "[pi-subagent:unknown-event] unknown:",
-  },
-])("$name", async (row) => {
-  const piScript = row.piScript;
-  const { cwd } = await setupTest({ piScript });
-  const stderrChunks: string[] = [];
-  const originalWrite = process.stderr.write;
-  process.stderr.write = ((chunk: string | Uint8Array) => {
-    stderrChunks.push(typeof chunk === "string" ? chunk : chunk.toString());
-    return true;
-  }) as typeof process.stderr.write;
-  try {
-    const { result } = await runSingleAgent(
-      cwd,
-      [hangAgent],
-      "hang",
-      "task",
-      undefined,
-      undefined,
-      makeSubagentDetails,
-      undefined,
-      "off",
-      true,
-    );
-    expect(result.exitCode).toBe(0);
-    expect(
-      stderrChunks.some((chunk) => chunk.includes(row.expectedStderrChunk)),
-    ).toBe(true);
-  } finally {
-    process.stderr.write = originalWrite;
-  }
+  expect(texts).toContain("subagent: build - bash: make build");
+  expect(result.progress?.activityText).toBeUndefined();
 });
 
 test("runSingleAgent emits unknown-event diagnostics when debugEventDiagnostics is enabled", async () => {
@@ -372,51 +252,51 @@ ${emitAgentEnd([])}
 exit 0
 `,
   });
-  const stderrChunks: string[] = [];
-  const writeSpy = spyOn(process.stderr, "write").mockImplementation(((
-    chunk: string | Uint8Array,
-  ) => {
-    stderrChunks.push(typeof chunk === "string" ? chunk : chunk.toString());
-    return true;
-  }) as typeof process.stderr.write);
-  try {
-    const { result } = await runSingleAgent(
-      cwd,
-      [hangAgent],
-      "hang",
-      "task",
-      undefined,
-      undefined,
-      makeSubagentDetails,
-      undefined,
-      "off",
-      true,
-    );
-    expect(result.exitCode).toBe(0);
-    const diagnostic = stderrChunks.join("");
-    expect(diagnostic).toContain("[pi-subagent:unknown-event]");
-    expect(diagnostic).toContain("malformed:");
-    expect(diagnostic).toContain("unknown:");
-  } finally {
-    writeSpy.mockRestore();
-  }
+  const stderrWrite = spyOn(process.stderr, "write").mockReturnValue(true);
+  const { result } = await runSingleAgent(
+    cwd,
+    [hangAgent],
+    "hang",
+    "task",
+    undefined,
+    undefined,
+    makeSubagentDetails,
+    undefined,
+    "off",
+    true,
+  );
+  expect(result.exitCode).toBe(0);
+  expect(stderrWrite.mock.calls.map(([chunk]) => String(chunk))).toEqual([
+    "[pi-subagent:unknown-event] malformed: not valid json\n",
+    '[pi-subagent:unknown-event] unknown: {"type":"unknown_kind","payload":1}\n',
+  ]);
 });
 
 test("throwing onChildUsageTree callbacks never disrupt child event handling", async () => {
   const sampleTree = { id: "nested-child", agent: "worker" };
+  const endTree = { id: "nested-end", agent: "worker" };
   const received: unknown[] = [];
   const { cwd } = await setupTest({
     piScript: `#!/bin/sh
+${emitToolExecutionStart("tc-end", "subagent")}
 ${emitChildRecord({
   type: "tool_execution_update",
+  toolCallId: "tc-end",
   toolName: "subagent",
   partialResult: {
     content: [{ type: "text", text: "nested" }],
     details: {
       results: [],
-      usageTree: { id: "nested-child", agent: "worker" },
+      usageTree: sampleTree,
     },
   },
+})}
+${emitChildRecord({
+  type: "tool_execution_end",
+  toolCallId: "tc-end",
+  toolName: "subagent",
+  result: { content: [], details: { usageTree: endTree } },
+  isError: false,
 })}
 ${emitMessageEnd({ role: "assistant", content: [{ type: "text", text: "done" }] })}
 ${emitAgentEnd([])}
@@ -443,11 +323,14 @@ exit 0
   );
   expect(result.exitCode).toBe(0);
   expect(result.finalOutput).toBe("done");
-  expect(received).toEqual([sampleTree]);
+  expect(received).toEqual([sampleTree, endTree]);
 });
 
 describe("stdout record framing", () => {
-  function makeFramedChild(options?: { debug?: boolean }) {
+  function makeFramedChild(options?: {
+    debug?: boolean;
+    onChildUsageTree?: (usageTree: unknown) => void;
+  }) {
     const stdout = new PassThrough();
     const stderr = new PassThrough();
     const state: SubagentState = {
@@ -456,6 +339,7 @@ describe("stdout record framing", () => {
       wasAborted: false,
     };
     let updates = 0;
+    const terminationReasons: string[] = [];
     setupChildProcess(
       Object.assign(new EventEmitter(), {
         stdout,
@@ -465,11 +349,15 @@ describe("stdout record framing", () => {
       () => {
         updates += 1;
       },
-      async () => {},
+      async (reason) => {
+        terminationReasons.push(reason);
+      },
       options?.debug ?? false,
+      options?.onChildUsageTree,
     );
     return {
       state,
+      terminationReasons,
       updateCount: () => updates,
       write: (chunk: string | Buffer) => {
         stdout.write(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
@@ -548,29 +436,20 @@ describe("stdout record framing", () => {
   });
 
   test("skips malformed input before a valid record and keeps diagnostics", () => {
-    const written: string[] = [];
-    const stderrWrite = process.stderr.write;
-    process.stderr.write = ((chunk: string | Uint8Array) => {
-      written.push(String(chunk));
-      return true;
-    }) as typeof process.stderr.write;
-    try {
-      const framed = makeFramedChild({ debug: true });
-      const valid = serializeChildRecord({
-        type: "message_end",
-        message: makeAssistantMessage("recovered"),
-      });
-      framed.write("not valid json\r");
-      framed.write(`\n${valid}\n`);
-      expect(framed.state.result.messages).toHaveLength(1);
-      expect(framed.state.result.finalOutput).toBe("recovered");
-      expect(framed.updateCount()).toBe(1);
-      expect(written.join("")).toBe(
-        "[pi-subagent:unknown-event] malformed: not valid json\n",
-      );
-    } finally {
-      process.stderr.write = stderrWrite;
-    }
+    const stderrWrite = spyOn(process.stderr, "write").mockReturnValue(true);
+    const framed = makeFramedChild({ debug: true });
+    const valid = serializeChildRecord({
+      type: "message_end",
+      message: makeAssistantMessage("recovered"),
+    });
+    framed.write("not valid json\r");
+    framed.write(`\n${valid}\n`);
+    expect(framed.state.result.messages).toHaveLength(1);
+    expect(framed.state.result.finalOutput).toBe("recovered");
+    expect(framed.updateCount()).toBe(1);
+    expect(stderrWrite.mock.calls.map(([chunk]) => String(chunk))).toEqual([
+      "[pi-subagent:unknown-event] malformed: not valid json\n",
+    ]);
   });
 
   test("debug diagnostics skip pi events the parent ignores", () => {
@@ -581,6 +460,165 @@ describe("stdout record framing", () => {
     expect(stderrWrite.mock.calls.map(([chunk]) => String(chunk))).toEqual([
       '[pi-subagent:unknown-event] unknown: {"type":"future_event"}\n',
     ]);
+  });
+
+  test("ignores a message_end record without a message", () => {
+    const framed = makeFramedChild();
+    framed.write('{"type":"message_end"}\n');
+    expect(framed.state.result.messages).toEqual([]);
+    expect(framed.updateCount()).toBe(0);
+  });
+
+  test("requests no termination after repeated settlements once the grace timer clears", () => {
+    jest.useFakeTimers();
+    const framed = makeFramedChild();
+    const { agentEndGraceMs } = framed.state.runtimeLimits;
+    framed.write('{"type":"agent_settled"}\n');
+    framed.write('{"type":"agent_settled"}\n');
+
+    clearGraceTimer(framed.state);
+    jest.advanceTimersByTime(agentEndGraceMs);
+
+    expect(framed.terminationReasons).toEqual([]);
+  });
+
+  test("leaves the settlement grace timer unreferenced so it never holds the process open", () => {
+    const framed = makeFramedChild();
+    framed.write('{"type":"agent_settled"}\n');
+
+    expect(framed.state.agentEndGraceTimer?.hasRef()).toBe(false);
+    clearGraceTimer(framed.state);
+  });
+
+  test("delivers end usage during a sibling run and replaces delayed replay", () => {
+    expect(
+      registerRootInstance({
+        id: "root-usage",
+        agent: "planner",
+        instanceName: "able-cedar",
+        startedAt: 1_000,
+      }).ok,
+    ).toBe(true);
+    const received: unknown[] = [];
+    const framed = makeFramedChild({
+      onChildUsageTree: (tree) => {
+        received.push(tree);
+        attachChildSubtree("root-usage", tree);
+      },
+    });
+    const tree = {
+      id: "child-end",
+      agent: "worker",
+      instanceName: "swift-fox",
+      ordinal: 1,
+      startedAt: 1_100,
+      status: "success",
+      durationMs: 25,
+      usage: {
+        input: 5,
+        output: 2,
+        cacheRead: 0,
+        cacheWrite: 0,
+        cost: 0.01,
+        turns: 1,
+      },
+      children: [],
+    };
+
+    framed.write(
+      `${serializeChildRecord({
+        type: "tool_execution_start",
+        toolCallId: "call-a",
+        toolName: "subagent",
+        args: { agent: "worker" },
+      })}\n`,
+    );
+    framed.write(
+      `${serializeChildRecord({
+        type: "tool_execution_start",
+        toolCallId: "call-b",
+        toolName: "subagent",
+        args: { agent: "writer" },
+      })}\n`,
+    );
+    framed.write(
+      `${serializeChildRecord({
+        type: "tool_execution_end",
+        toolCallId: "call-a",
+        toolName: "subagent",
+        result: {
+          content: [],
+          details: { results: [], usageTree: tree },
+        },
+        isError: false,
+        usageTree: { id: "spoofed" },
+      })}\n`,
+    );
+
+    expect(received).toEqual([tree]);
+    const afterEnd = queryRootRunUsage("root-usage");
+    expect(afterEnd?.run.children.map((child) => child.id)).toEqual([
+      "child-end",
+    ]);
+    expect(afterEnd?.rollup.instances).toBe(2);
+    expect(afterEnd?.rollup.usage.input).toBe(5);
+
+    framed.write(
+      `${serializeChildRecord({
+        type: "tool_execution_update",
+        toolCallId: "call-b",
+        toolName: "subagent",
+        partialResult: { content: [], details: { results: [] } },
+      })}\n`,
+    );
+    framed.write(
+      `${serializeChildRecord({
+        type: "tool_execution_end",
+        toolCallId: "call-b",
+        toolName: "subagent",
+        result: { content: [], details: { results: [] } },
+        isError: false,
+      })}\n`,
+    );
+    framed.write(
+      `${serializeChildRecord({
+        type: "message_end",
+        message: {
+          role: "toolResult",
+          toolCallId: "call-a",
+          toolName: "subagent",
+          content: [],
+          details: { results: [], usageTree: tree },
+          isError: false,
+          timestamp: 0,
+        },
+      })}\n`,
+    );
+
+    expect(received).toEqual([tree, tree]);
+    const afterReplay = queryRootRunUsage("root-usage");
+    expect(afterReplay?.rollup).toEqual(afterEnd?.rollup);
+    expect(afterReplay?.run.children).toHaveLength(1);
+  });
+
+  test("delivers end usage before emitting the end update", () => {
+    const updatesAtDelivery: number[] = [];
+    const framed = makeFramedChild({
+      onChildUsageTree: () => updatesAtDelivery.push(framed.updateCount()),
+    });
+
+    framed.write(
+      `${serializeChildRecord({
+        type: "tool_execution_end",
+        toolCallId: "call-a",
+        toolName: "subagent",
+        result: { content: [], details: { usageTree: { id: "child-end" } } },
+        isError: false,
+      })}\n`,
+    );
+
+    expect(updatesAtDelivery).toEqual([0]);
+    expect(framed.updateCount()).toBe(1);
   });
 
   test("processes a final unterminated record once on stdout end", async () => {

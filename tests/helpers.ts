@@ -66,6 +66,8 @@ export {
   emitBashToolCall,
   emitChildRecord,
   emitMessageEnd,
+  emitToolExecutionEnd,
+  emitToolExecutionStart,
   type FakeTheme,
   type FixtureHooks,
   flagValues,

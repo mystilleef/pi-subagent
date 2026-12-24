@@ -507,7 +507,8 @@ exit 0
   expect(result?.messages).toBeUndefined();
   expect(result?.termination).toBeUndefined();
   expect(result?.stderr).toBe("");
-  expect(result?.progress?.activityText).toBe(`bash: ${longCommand}`);
+  // An assistant call without an execution start is counted, not activated.
+  expect(result?.progress?.activityText).toBeUndefined();
   expect(result?.progress?.lastToolPreview).toBe(`bash: ${longCommand}`);
   expect(result?.progress?.toolCalls).toEqual([
     { id: "2", preview: `bash: ${longCommand}` },

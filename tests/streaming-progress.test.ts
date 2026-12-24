@@ -1,27 +1,17 @@
-import { expect, mock, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import type { Message } from "@earendil-works/pi-ai";
 import { runSingleAgent } from "../src/child/process.js";
-import type { RuntimeResult } from "../src/child/result-builder.js";
 import { makeEmitUpdate } from "../src/child/streaming-progress.js";
-// Real progress exports are captured before registration so the mock
-// delegates inertly for every activity except the synthetic "unrenderable"
-// tool name, which lets tests exercise the defensive activityText-clear
-// branch in makeEmitUpdate when rendering yields undefined.
-import * as realProgress from "../src/progress/progress.js";
-import type {
-  StreamingProgress,
-  SubagentDetails,
-  ToolActivity,
-} from "../src/shared/types.js";
-// Explicit agent/agentSource/task overrides preserve the former local
-// makeRuntimeResult defaults at each migrated call site.
+import type { SubagentDetails, ToolActivity } from "../src/shared/types.js";
 import {
   emitAgentEnd,
+  emitBashToolCall,
   emitMessageEnd,
+  emitToolExecutionEnd,
+  emitToolExecutionStart,
   hangAgent,
   makeAssistantMessage,
   makeRuntimeResult,
-  makeSingleResult,
   makeSubagentDetails,
   makeSubagentToolUpdateLine,
   setupHooks,
@@ -29,17 +19,6 @@ import {
   shellQuote,
   toolResultMessage,
 } from "./helpers.js";
-
-const realProgressSnapshot = { ...realProgress };
-const realRenderToolActivity = realProgressSnapshot.renderToolActivity;
-
-mock.module("../src/progress/progress.js", () => ({
-  ...realProgressSnapshot,
-  renderToolActivity: (activity?: ToolActivity) =>
-    activity && activity.toolName === "unrenderable"
-      ? undefined
-      : realRenderToolActivity(activity),
-}));
 
 function makeToolCallMessage(
   toolName: string,
@@ -54,236 +33,66 @@ function makeToolCallMessage(
 
 setupHooks();
 
-function makeRuntimeWithToolCall(
+type EmitUpdate = ReturnType<typeof makeEmitUpdate>;
+
+function startCall(
+  emitUpdate: EmitUpdate,
+  toolCallId: string,
   toolName: string,
-  args: Record<string, unknown>,
-): RuntimeResult {
-  const messages = [
-    {
-      role: "assistant",
-      content: [
-        { type: "toolCall", id: "tc-1", name: toolName, arguments: args },
-      ],
-    },
-  ] as Message[];
-  return { ...makeSingleResult(), messages };
+  args: Record<string, unknown> = {},
+): void {
+  emitUpdate({ kind: "start", toolCallId, toolName, args });
 }
 
-test("makeEmitUpdate merges tool activity with same tool name", () => {
-  const result = makeRuntimeWithToolCall("subagent", {
-    agent: "builder",
-    task: "fix bugs",
-  });
-  const emitUpdate = makeEmitUpdate(result, undefined, makeSubagentDetails);
-
-  // First call to set up initial activity
-  emitUpdate();
-  const initialActivity = result.progress?.activeToolActivity;
-  expect(initialActivity).toBeDefined();
-
-  // Merge with same tool name but richer inputSummary
-  emitUpdate({
-    toolCallId: "tc-1",
-    toolActivity: {
-      toolName: "subagent",
-      inputSummary: "bash: scan src",
-    },
-  });
-
-  // Should prefer incoming inputSummary since it's richer than toolName
-  expect(result.progress?.activeToolActivity?.inputSummary).toBe(
-    "bash: scan src",
-  );
-});
-
-test("makeEmitUpdate merges tool activity with different tool name", () => {
-  const result = makeRuntimeWithToolCall("subagent", {
-    agent: "builder",
-    task: "fix bugs",
-  });
-  const emitUpdate = makeEmitUpdate(result, undefined, makeSubagentDetails);
-
-  // First call to set up initial activity
-  emitUpdate();
-  expect(result.progress?.activeToolActivity).toBeDefined();
-
-  // Merge with different tool name - should replace entirely
-  emitUpdate({
-    toolCallId: "tc-1",
-    toolActivity: {
-      toolName: "bash",
-      inputSummary: "bash: ls",
-    },
-  });
-
-  expect(result.progress?.activeToolActivity?.toolName).toBe("bash");
-  expect(result.progress?.activeToolActivity?.inputSummary).toBe("bash: ls");
-});
-
-test("makeEmitUpdate handles merge with child activity", () => {
-  const result = makeRuntimeWithToolCall("subagent", {
-    agent: "builder",
-    task: "fix bugs",
-  });
-  const emitUpdate = makeEmitUpdate(result, undefined, makeSubagentDetails);
-
-  // First call to set up activity
-  emitUpdate();
-  expect(result.progress?.activeToolActivity).toBeDefined();
-
-  // Merge with child activity
-  emitUpdate({
-    toolCallId: "tc-1",
-    toolActivity: {
-      toolName: "subagent",
-      inputSummary: "bash: scan src",
-      child: {
-        toolName: "bash",
-        inputSummary: "bash: scan src",
-      },
-    },
-  });
-
-  expect(result.progress?.activeToolActivity?.child).toEqual({
-    toolName: "bash",
-    inputSummary: "bash: scan src",
-  });
-});
-
-test("makeEmitUpdate handles merge with instanceName", () => {
-  const result = makeRuntimeWithToolCall("subagent", {
-    agent: "builder",
-    task: "fix bugs",
-  });
-  const emitUpdate = makeEmitUpdate(result, undefined, makeSubagentDetails);
-
-  // First call to set up activity
-  emitUpdate();
-  expect(result.progress?.activeToolActivity).toBeDefined();
-
-  // Merge with instanceName
-  emitUpdate({
-    toolCallId: "tc-1",
-    toolActivity: {
-      toolName: "subagent",
-      inputSummary: "subagent",
-      instanceName: "able-falcon",
-    },
-  });
-
-  expect(result.progress?.activeToolActivity?.instanceName).toBe("able-falcon");
-});
-
-test("makeEmitUpdate merge: inputSummary === toolName fallback does not overwrite parent inputSummary", () => {
-  // deriveStreamingProgress produces inputSummary from makeToolPreview("subagent", ...) → "subagent: builder"
-  const result = makeRuntimeWithToolCall("subagent", {
-    agent: "builder",
-    task: "fix bugs",
-    agentScope: "project",
-  });
-  const emitUpdate = makeEmitUpdate(result, undefined, makeSubagentDetails);
-  // Parser sends bare toolName fallback (inputSummary === toolName) — should retain parent's richer value
-  emitUpdate({
-    toolCallId: "tc-1",
+test.each<{
+  update: string;
+  toolActivity: ToolActivity;
+  expected: ToolActivity;
+}>([
+  {
+    update: "the bare tool name",
     toolActivity: { toolName: "subagent", inputSummary: "subagent" },
-  });
-  expect(result.progress?.activeToolActivity).toEqual({
-    toolName: "subagent",
-    inputSummary: "subagent: builder",
-  });
-});
-
-test("makeEmitUpdate merge: inputSummary !== toolName overwrites parent inputSummary", () => {
-  // deriveStreamingProgress produces inputSummary: "subagent" (bare toolName from makeToolPreview)
-  const result = makeRuntimeWithToolCall("subagent", {
-    agent: "builder",
-    task: "fix bugs",
-    agentScope: "project",
-  });
-  const emitUpdate = makeEmitUpdate(result, undefined, makeSubagentDetails);
-  // Parser sends richer inputSummary from nested child (different from toolName "subagent")
-  emitUpdate({
-    toolCallId: "tc-1",
-    toolActivity: { toolName: "subagent", inputSummary: "bash: scan src" },
-  });
-  expect(result.progress?.activeToolActivity).toEqual({
-    toolName: "subagent",
-    inputSummary: "bash: scan src",
-  });
-});
-
-test("makeEmitUpdate merge: incoming without inputSummary preserves parent inputSummary", () => {
-  const result = makeRuntimeWithToolCall("subagent", {
-    agent: "builder",
-    task: "fix bugs",
-    agentScope: "project",
-  });
-  const emitUpdate = makeEmitUpdate(result, undefined, makeSubagentDetails);
-  // Incoming has no inputSummary — merge should keep parent's richer semantic value
-  emitUpdate({
-    toolCallId: "tc-1",
+    expected: { toolName: "subagent", inputSummary: "subagent: builder" },
+  },
+  {
+    update: "an empty summary",
+    toolActivity: { toolName: "subagent", inputSummary: "" },
+    expected: { toolName: "subagent", inputSummary: "subagent: builder" },
+  },
+  {
+    update: "a child without a summary",
     toolActivity: {
       toolName: "subagent",
       child: { toolName: "bash", inputSummary: "bash: ls" },
     },
-  });
-  expect(result.progress?.activeToolActivity).toEqual({
-    toolName: "subagent",
-    inputSummary: "subagent: builder",
-    child: { toolName: "bash", inputSummary: "bash: ls" },
-  });
-});
-
-test("makeEmitUpdate streaming integration: subagent preview starts with semantic target then updated to richer parser inputSummary", () => {
-  // deriveStreamingProgress produces activeToolActivity with inputSummary from semantic lookup: "subagent: builder"
-  const result = makeRuntimeWithToolCall("subagent", {
-    agent: "builder",
-    task: "fix bugs",
-    agentScope: "project",
-  });
-  const texts: string[] = [];
-  const emitUpdate = makeEmitUpdate(
-    result,
-    (partial) => {
-      texts.push(partial.content[0]?.text ?? "");
-    },
-    makeSubagentDetails,
-  );
-  // First call triggers deriveStreamingProgress and sets result.progress
-  emitUpdate();
-  // progress derived from messages: makeToolPreview("subagent", ...) → "subagent: builder" (semantic lookup)
-  expect(result.progress?.activeToolActivity).toEqual({
-    toolName: "subagent",
-    inputSummary: "subagent: builder",
-  });
-  expect(result.progress?.activityText).toBe("subagent: builder");
-  // Parser sends richer nested child data — merge prefers incoming inputSummary
-  emitUpdate({
-    toolCallId: "tc-1",
-    toolActivity: {
+    expected: {
       toolName: "subagent",
-      inputSummary: "bash: scan src",
-      child: { toolName: "bash", inputSummary: "bash: scan src" },
+      inputSummary: "subagent: builder",
+      child: { toolName: "bash", inputSummary: "bash: ls" },
     },
-  });
-  expect(result.progress?.activeToolActivity?.inputSummary).toBe(
-    "bash: scan src",
-  );
-  // renderToolActivity walks full tree: parent + child joined with " - "
-  expect(result.progress?.activityText).toBe("bash: scan src - bash: scan src");
-});
+  },
+])(
+  "makeEmitUpdate resolves an open call's summary from an update carrying $update",
+  ({ toolActivity, expected }) => {
+    const result = makeRuntimeResult();
+    const emitUpdate = makeEmitUpdate(result, undefined, makeSubagentDetails);
+    startCall(emitUpdate, "tc-1", "subagent", { agent: "builder" });
 
-test("makeEmitUpdate returns to the call preview when a tool result arrives", () => {
-  const result = makeRuntimeResult({
-    agent: "test",
-    agentSource: "user",
-    task: "task",
-  });
+    emitUpdate({ kind: "update", toolCallId: "tc-1", toolActivity });
+
+    expect(result.progress?.activeToolActivity).toEqual(expected);
+  },
+);
+
+test("makeEmitUpdate keeps an open call when a tool result arrives", () => {
+  const result = makeRuntimeResult();
   result.messages.push(
     makeToolCallMessage("subagent", { agent: "build", task: "compile" }),
   );
   const emitUpdate = makeEmitUpdate(result, undefined, makeSubagentDetails);
+  startCall(emitUpdate, "tc-1", "subagent", { agent: "build" });
   emitUpdate({
+    kind: "update",
     toolCallId: "tc-1",
     toolActivity: {
       toolName: "subagent",
@@ -291,476 +100,64 @@ test("makeEmitUpdate returns to the call preview when a tool result arrives", ()
       child: { toolName: "bash", inputSummary: "bash: make build" },
     },
   });
+  const nestedActivity = result.progress?.activeToolActivity;
   expect(result.progress?.activityText).toBe(
     "subagent: build - bash: make build",
   );
 
-  // The nested child finished with its tool, so its activity no longer applies.
   result.messages.push(toolResultMessage());
   emitUpdate();
 
-  expect(result.progress?.activeToolActivity).toEqual({
-    toolName: "subagent",
-    inputSummary: "subagent: build",
-  });
-  expect(result.progress?.activityText).toBe("subagent: build");
+  expect(result.progress?.activeToolActivity).toEqual(nestedActivity);
 });
 
-test.each([
+test.each<{
+  change: string;
+  earlier: Partial<ToolActivity>;
+  later: Partial<ToolActivity>;
+}>([
   {
-    order: "before a subagent",
-    calls: [
-      makeToolCallMessage("bash", { command: "make test" }, "updated"),
-      makeToolCallMessage("subagent", { agent: "build", task: "x" }, "other"),
-    ],
+    change: "adds an instance name and ordinal",
+    earlier: {},
+    later: { instanceName: "sharp-finch", ordinal: 2 },
   },
   {
-    order: "after a subagent",
-    calls: [
-      makeToolCallMessage("subagent", { agent: "build", task: "x" }, "other"),
-      makeToolCallMessage("bash", { command: "make test" }, "updated"),
-    ],
+    change: "omits the instance name",
+    earlier: { instanceName: "alpha-bravo" },
+    later: {},
   },
   {
-    order: "before another bash call",
-    calls: [
-      makeToolCallMessage("bash", { command: "make test" }, "updated"),
-      makeToolCallMessage("bash", { command: "make lint" }, "other"),
-    ],
+    change: "omits the child",
+    earlier: { child: { toolName: "bash", inputSummary: "bash: ls" } },
+    later: {},
   },
   {
-    order: "after an earlier turn that used the same id",
-    calls: [
-      makeToolCallMessage("bash", { command: "make lint" }, "updated"),
-      makeToolCallMessage("bash", { command: "make test" }, "updated"),
-    ],
+    change: "carries another child",
+    earlier: { child: { toolName: "read", inputSummary: "read: file.ts" } },
+    later: { child: { toolName: "bash", inputSummary: "bash: ls" } },
   },
 ])(
-  "makeEmitUpdate shows the updated call's own summary when bash runs $order",
-  ({ calls }) => {
-    const result: RuntimeResult = {
-      ...makeSingleResult(),
-      messages: [...calls],
-    };
+  "makeEmitUpdate replaces an open call's activity once an update $change",
+  ({ earlier, later }) => {
+    const result = makeRuntimeResult();
     const emitUpdate = makeEmitUpdate(result, undefined, makeSubagentDetails);
+    startCall(emitUpdate, "tc-1", "subagent", { agent: "builder" });
 
-    // Real bash updates carry output alone, so the parser summarizes them with
-    // the bare tool name.
-    emitUpdate({
-      toolCallId: "updated",
-      toolActivity: { toolName: "bash", inputSummary: "bash" },
-    });
-
-    expect(result.progress?.activityText).toBe("bash: make test");
+    for (const fields of [earlier, later]) {
+      const toolActivity = {
+        toolName: "subagent",
+        inputSummary: "subagent: builder",
+        ...fields,
+      };
+      emitUpdate({ kind: "update", toolCallId: "tc-1", toolActivity });
+      expect(result.progress?.activeToolActivity).toEqual(toolActivity);
+    }
   },
 );
 
-test("makeEmitUpdate merges toolActivity with different toolName as replacement", () => {
-  const result = makeRuntimeResult({
-    agent: "test",
-    agentSource: "user",
-    task: "task",
-  });
-  const emitUpdate = makeEmitUpdate(result, undefined, makeSubagentDetails);
-
-  // Initial tool call for bash
-  result.messages.push(makeToolCallMessage("bash", { command: "ls" }));
-  emitUpdate();
-
-  // Send update with different tool name (read)
-  emitUpdate({
-    toolCallId: "tc-1",
-    toolActivity: { toolName: "read", inputSummary: "read: file.ts" },
-  });
-
-  // Should replace the activity entirely
-  expect(result.progress?.activeToolActivity?.toolName).toBe("read");
-  expect(result.progress?.activeToolActivity?.inputSummary).toBe(
-    "read: file.ts",
-  );
-});
-
-test("makeEmitUpdate merges toolActivity with same toolName preserving richer inputSummary", () => {
-  const result = makeRuntimeResult({
-    agent: "test",
-    agentSource: "user",
-    task: "task",
-  });
-  const emitUpdate = makeEmitUpdate(result, undefined, makeSubagentDetails);
-
-  // Initial tool call for subagent with semantic preview
-  result.messages.push(
-    makeToolCallMessage("subagent", {
-      agent: "builder",
-      task: "fix bugs",
-    }),
-  );
-  emitUpdate();
-
-  // Verify initial state has semantic inputSummary
-  expect(result.progress?.activeToolActivity?.inputSummary).toBe(
-    "subagent: builder",
-  );
-
-  // Send update with same tool name but bare toolName fallback
-  emitUpdate({
-    toolCallId: "tc-1",
-    toolActivity: { toolName: "subagent", inputSummary: "subagent" },
-  });
-
-  // Should keep the richer inputSummary
-  expect(result.progress?.activeToolActivity?.inputSummary).toBe(
-    "subagent: builder",
-  );
-});
-
-test("makeEmitUpdate merges toolActivity preserving instanceName when incoming has none", () => {
-  const result = makeRuntimeResult({
-    agent: "test",
-    agentSource: "user",
-    task: "task",
-  });
-  const emitUpdate = makeEmitUpdate(result, undefined, makeSubagentDetails);
-
-  // First call with toolActivity that has instanceName
-  emitUpdate({
-    toolCallId: "tc-1",
-    toolActivity: {
-      toolName: "subagent",
-      inputSummary: "subagent: builder",
-      instanceName: "alpha-bravo",
-    },
-  });
-
-  expect(result.progress?.activeToolActivity?.instanceName).toBe("alpha-bravo");
-
-  // Second call with same toolName but no instanceName
-  emitUpdate({
-    toolCallId: "tc-1",
-    toolActivity: { toolName: "subagent", inputSummary: "subagent: builder" },
-  });
-
-  // InstanceName from incoming is undefined, so merge uses undefined
-  // (the spread operator overwrites with undefined)
-  expect(result.progress?.activeToolActivity?.instanceName).toBeUndefined();
-});
-
-test("makeEmitUpdate merges toolActivity with incoming instanceName", () => {
-  const result = makeRuntimeResult({
-    agent: "test",
-    agentSource: "user",
-    task: "task",
-  });
-  const emitUpdate = makeEmitUpdate(result, undefined, makeSubagentDetails);
-
-  // Set up initial activity with instanceName
-  result.progress = {
-    toolCalls: [],
-    activeToolActivity: {
-      toolName: "subagent",
-      inputSummary: "subagent: builder",
-      instanceName: "alpha-bravo",
-    },
-  };
-
-  // Send update with different instanceName
-  emitUpdate({
-    toolCallId: "tc-1",
-    toolActivity: {
-      toolName: "subagent",
-      inputSummary: "subagent: builder",
-      instanceName: "charlie-delta",
-    },
-  });
-
-  // Should use incoming instanceName
-  expect(result.progress?.activeToolActivity?.instanceName).toBe(
-    "charlie-delta",
-  );
-});
-
-test("makeEmitUpdate merges toolActivity preserving child when incoming has none", () => {
-  const result = makeRuntimeResult({
-    agent: "test",
-    agentSource: "user",
-    task: "task",
-  });
-  const emitUpdate = makeEmitUpdate(result, undefined, makeSubagentDetails);
-
-  // First call with toolActivity that has child
-  emitUpdate({
-    toolCallId: "tc-1",
-    toolActivity: {
-      toolName: "subagent",
-      inputSummary: "subagent: builder",
-      child: { toolName: "bash", inputSummary: "bash: ls" },
-    },
-  });
-
-  expect(result.progress?.activeToolActivity?.child).toEqual({
-    toolName: "bash",
-    inputSummary: "bash: ls",
-  });
-
-  // Second call with same toolName but no child
-  emitUpdate({
-    toolCallId: "tc-1",
-    toolActivity: { toolName: "subagent", inputSummary: "subagent: builder" },
-  });
-
-  // Child from incoming is undefined, so merge uses undefined
-  // (the spread operator overwrites with undefined)
-  expect(result.progress?.activeToolActivity?.child).toBeUndefined();
-});
-
-test("makeEmitUpdate merges toolActivity with incoming child", () => {
-  const result = makeRuntimeResult({
-    agent: "test",
-    agentSource: "user",
-    task: "task",
-  });
-  const emitUpdate = makeEmitUpdate(result, undefined, makeSubagentDetails);
-
-  // Set up initial activity without child
-  result.progress = {
-    toolCalls: [],
-    activeToolActivity: {
-      toolName: "subagent",
-      inputSummary: "subagent: builder",
-    },
-  };
-
-  // Send update with child
-  emitUpdate({
-    toolCallId: "tc-1",
-    toolActivity: {
-      toolName: "subagent",
-      inputSummary: "subagent: builder",
-      child: { toolName: "read", inputSummary: "read: file.ts" },
-    },
-  });
-
-  // Should add incoming child
-  expect(result.progress?.activeToolActivity?.child).toEqual({
-    toolName: "read",
-    inputSummary: "read: file.ts",
-  });
-});
-
-test("makeEmitUpdate replaces child when child tool names differ", () => {
-  const result = makeRuntimeResult({
-    agent: "test",
-    agentSource: "user",
-    task: "task",
-  });
-  const emitUpdate = makeEmitUpdate(result, undefined, makeSubagentDetails);
-
-  emitUpdate({
-    toolCallId: "tc-1",
-    toolActivity: {
-      toolName: "subagent",
-      inputSummary: "subagent: builder",
-      child: { toolName: "read", inputSummary: "read: file.ts" },
-    },
-  });
-
-  expect(result.progress?.activeToolActivity?.child).toEqual({
-    toolName: "read",
-    inputSummary: "read: file.ts",
-  });
-
-  // The second update's child replaces the earlier nested activity.
-  emitUpdate({
-    toolCallId: "tc-1",
-    toolActivity: {
-      toolName: "subagent",
-      inputSummary: "subagent: builder",
-      child: { toolName: "bash", inputSummary: "bash: ls" },
-    },
-  });
-
-  expect(result.progress?.activeToolActivity?.child).toEqual({
-    toolName: "bash",
-    inputSummary: "bash: ls",
-  });
-});
-
-test("makeEmitUpdate handles empty activityText from renderToolActivity", () => {
-  const result = makeRuntimeResult({
-    agent: "test",
-    agentSource: "user",
-    task: "task",
-  });
-  const emitUpdate = makeEmitUpdate(result, undefined, makeSubagentDetails);
-
-  // Set up initial state with activityText
-  result.progress = {
-    toolCalls: [],
-    activityText: "old activity",
-    activeToolActivity: { toolName: "test" },
-  };
-
-  // Send update with empty tool name
-  emitUpdate({
-    toolCallId: "tc-1",
-    toolActivity: { toolName: "" },
-  });
-
-  // renderToolActivity returns empty string for empty toolName
-  // which is not undefined, so activityText is set to empty string
-  expect(result.progress?.activityText).toBe("");
-});
-
-test("makeEmitUpdate uses (running...) when activityText is undefined", () => {
-  const result = makeRuntimeResult({
-    agent: "test",
-    agentSource: "user",
-    task: "task",
-  });
-  const capturedTexts: string[] = [];
-  const emitUpdate = makeEmitUpdate(
-    result,
-    (partial) => {
-      capturedTexts.push(partial.content[0]?.text ?? "");
-    },
-    makeSubagentDetails,
-  );
-
-  // Emit with no messages (empty progress)
-  emitUpdate();
-
-  // Should use fallback text
-  expect(capturedTexts).toContain("(running...)");
-});
-
-test("makeEmitUpdate finds recent messages anchor with text content", () => {
-  const result = makeRuntimeResult({
-    agent: "test",
-    agentSource: "user",
-    task: "task",
-    messages: [
-      {
-        role: "assistant",
-        content: [{ type: "text", text: "first" }],
-      } as Message,
-      {
-        role: "assistant",
-        content: [
-          { type: "toolCall", id: "tc-1", name: "bash", arguments: {} },
-        ],
-      } as Message,
-      {
-        role: "assistant",
-        content: [{ type: "text", text: "second" }],
-      } as Message,
-    ],
-  });
-
-  const capturedDetails: SubagentDetails[] = [];
-  const emitUpdate = makeEmitUpdate(
-    result,
-    (partial) => {
-      capturedDetails.push(partial.details);
-    },
-    makeSubagentDetails,
-  );
-
-  emitUpdate();
-
-  // Should include recent messages from the anchor point
-  expect(capturedDetails[0]?.results[0]?.messages).toBeDefined();
-});
-
-test("makeEmitUpdate falls back to last 5 messages when no anchor found", () => {
-  const messages: Message[] = [];
-  for (let i = 0; i < 10; i++) {
-    messages.push({
-      role: "assistant",
-      content: [
-        { type: "toolCall", id: `tc-${i}`, name: "bash", arguments: {} },
-      ],
-    } as Message);
-  }
-  const result = makeRuntimeResult({
-    agent: "test",
-    agentSource: "user",
-    task: "task",
-    messages,
-  });
-
-  const capturedDetails: SubagentDetails[] = [];
-  const emitUpdate = makeEmitUpdate(
-    result,
-    (partial) => {
-      capturedDetails.push(partial.details);
-    },
-    makeSubagentDetails,
-  );
-
-  emitUpdate();
-
-  // findRecentMessagesAnchor looks for assistant messages with text content
-  // Since all messages are toolCalls (no text), anchorIdx is -1
-  // Then recentMessages = msgs.slice(-5) which is last 5 messages
-  // But makeDetails receives the full result which includes all messages
-  expect(capturedDetails[0]?.results[0]?.messages).toBeDefined();
-});
-
-test("makeEmitUpdate handles multiple tool calls in deriveStreamingProgress", () => {
-  const result = makeRuntimeResult({
-    agent: "test",
-    agentSource: "user",
-    task: "task",
-    messages: [
-      {
-        role: "assistant",
-        content: [
-          {
-            type: "toolCall",
-            id: "tc-1",
-            name: "bash",
-            arguments: { command: "ls" },
-          },
-          {
-            type: "toolCall",
-            id: "tc-2",
-            name: "read",
-            arguments: { path: "file.ts" },
-          },
-        ],
-      } as unknown as Message,
-    ],
-  });
-
-  const emitUpdate = makeEmitUpdate(result, undefined, makeSubagentDetails);
-
-  emitUpdate();
-
-  // Should have both tool calls
-  expect(result.progress?.toolCalls).toHaveLength(2);
-  expect(result.progress?.toolCalls[0]?.id).toBe("tc-1");
-  expect(result.progress?.toolCalls[1]?.id).toBe("tc-2");
-  expect(result.progress?.lastToolPreview).toBeDefined();
-});
-
 test("makeEmitUpdate sanitizes sensitive preview in deriveStreamingProgress", () => {
   const result = makeRuntimeResult({
-    agent: "test",
-    agentSource: "user",
-    task: "task",
-    messages: [
-      {
-        role: "assistant",
-        content: [
-          {
-            type: "toolCall",
-            id: "tc-1",
-            name: "read",
-            arguments: { path: "secret-token.yaml" },
-          },
-        ],
-      } as unknown as Message,
-    ],
+    messages: [makeToolCallMessage("read", { path: "secret-token.yaml" })],
   });
 
   const emitUpdate = makeEmitUpdate(result, undefined, makeSubagentDetails);
@@ -777,7 +174,9 @@ test("nested activity triggers onUpdate without appending messages", async () =>
   const { cwd } = await setupTest({
     piScript: `#!/bin/sh
 ${emitMessageEnd(makeAssistantMessage("hello"))}
+${emitToolExecutionStart("sub-update", "subagent")}
 printf '%s\n' ${shellQuote(makeSubagentToolUpdateLine("Reading file.ts"))}
+${emitToolExecutionEnd("sub-update", "subagent")}
 ${emitAgentEnd([])}
 exit 0
 `,
@@ -810,6 +209,7 @@ test("nested activity with sensitive keywords is redacted", async () => {
   let capturedText = "";
   const { cwd } = await setupTest({
     piScript: `#!/bin/sh
+${emitToolExecutionStart("sub-update", "subagent")}
 printf '%s\n' ${shellQuote(makeSubagentToolUpdateLine("Reading secret-token.yaml"))}
 ${emitAgentEnd([])}
 exit 0
@@ -835,6 +235,7 @@ test("nested activity handles no-message no-terminal child exit", async () => {
   const updates: { text: string; messageCount: number }[] = [];
   const { cwd } = await setupTest({
     piScript: `#!/bin/sh
+${emitToolExecutionStart("sub-update", "subagent")}
 printf '%s\n' ${shellQuote(makeSubagentToolUpdateLine("Grandchild running"))}
 exit 0
 `,
@@ -867,35 +268,11 @@ test("child tool events replace nested activity in subsequent updates", async ()
   const texts: string[] = [];
   const { cwd } = await setupTest({
     piScript: `#!/bin/sh
+${emitToolExecutionStart("sub-update", "subagent")}
 printf '%s\n' ${shellQuote(makeSubagentToolUpdateLine("Grandchild working"))}
-${emitMessageEnd({
-  role: "assistant",
-  content: [
-    {
-      type: "toolCall",
-      id: "tc-1",
-      name: "bash",
-      arguments: {
-        command: "ls",
-      },
-    },
-  ],
-  api: "fake",
-  provider: "fake",
-  model: "fake",
-  usage: {
-    input: 1,
-    output: 1,
-    cacheRead: 0,
-    cacheWrite: 0,
-    totalTokens: 2,
-    cost: {
-      total: 0,
-    },
-  },
-  stopReason: "stop",
-  timestamp: 0,
-})}
+${emitToolExecutionEnd("sub-update", "subagent")}
+${emitBashToolCall("tc-1")}
+${emitToolExecutionStart("tc-1", "bash", { command: "ls" })}
 ${emitAgentEnd([])}
 exit 0
 `,
@@ -920,290 +297,9 @@ exit 0
   expect(toolIdx).toBeGreaterThan(nestedIdx);
 });
 
-test("runSingleAgent completes a child without tool activity", async () => {
-  const { cwd } = await setupTest({
-    piScript: `#!/bin/sh
-${emitMessageEnd(makeAssistantMessage("done"))}
-${emitAgentEnd([])}
-exit 0
-`,
-  });
-
-  const { result } = await runSingleAgent(
-    cwd,
-    [hangAgent],
-    "hang",
-    "task",
-    undefined,
-    undefined,
-    makeSubagentDetails,
-    undefined,
-    "off",
-  );
-
-  expect(result.exitCode).toBe(0);
-  expect(result.finalOutput).toBe("done");
-});
-
-test("makeEmitUpdate handles onUpdate callback being undefined", () => {
-  const result = makeRuntimeResult({
-    agent: "test",
-    agentSource: "user",
-    task: "task",
-  });
-  const emitUpdate = makeEmitUpdate(result, undefined, makeSubagentDetails);
-
-  // Should not throw when onUpdate is undefined
-  expect(() => emitUpdate()).not.toThrow();
-});
-
-test("makeEmitUpdate handles merge with incoming inputSummary equal to toolName", () => {
-  const result = makeRuntimeResult({
-    agent: "test",
-    agentSource: "user",
-    task: "task",
-  });
-  const emitUpdate = makeEmitUpdate(result, undefined, makeSubagentDetails);
-
-  // Set up initial activity with richer inputSummary via tool call
-  result.messages.push(makeToolCallMessage("bash", { command: "ls -la" }));
-  emitUpdate();
-
-  // Verify initial state
-  expect(result.progress?.activeToolActivity?.inputSummary).toBeDefined();
-
-  // Send update with inputSummary equal to toolName (bare fallback)
-  emitUpdate({
-    toolCallId: "tc-1",
-    toolActivity: { toolName: "bash", inputSummary: "bash" },
-  });
-
-  // Should keep the richer inputSummary from deriveStreamingProgress
-  expect(result.progress?.activeToolActivity?.inputSummary).not.toBe("bash");
-});
-
-test("makeEmitUpdate handles merge with empty incoming inputSummary", () => {
-  const result = makeRuntimeResult({
-    agent: "test",
-    agentSource: "user",
-    task: "task",
-  });
-  const emitUpdate = makeEmitUpdate(result, undefined, makeSubagentDetails);
-
-  // Set up initial activity via tool call
-  result.messages.push(makeToolCallMessage("bash", { command: "ls -la" }));
-  emitUpdate();
-
-  const initialSummary = result.progress?.activeToolActivity?.inputSummary;
-
-  // Send update with empty inputSummary
-  emitUpdate({
-    toolCallId: "tc-1",
-    toolActivity: { toolName: "bash", inputSummary: "" },
-  });
-
-  // Should keep the existing inputSummary
-  expect(result.progress?.activeToolActivity?.inputSummary).toBe(
-    initialSummary,
-  );
-});
-
-test.each([
-  {
-    name: "makeEmitUpdate merge prefers parser inputSummary when richer than bare toolName fallback",
-    command: "docker build .",
-    inputSummary: "bash: docker build --no-cache .",
-    expectedInputSummary: "bash: docker build --no-cache .",
-  },
-  {
-    name: "makeEmitUpdate merge retains parent inputSummary when parser sends bare toolName fallback",
-    command: "npm test",
-    inputSummary: "bash",
-    expectedInputSummary: "bash: npm test",
-  },
-])("$name", (row) => {
-  const result = {
-    agent: "test-agent",
-    agentSource: "user" as const,
-    task: "test task",
-    exitCode: 0,
-    finalOutput: "",
-    messages: [
-      {
-        role: "assistant",
-        content: [
-          {
-            type: "toolCall" as const,
-            id: "tc-1",
-            name: "bash",
-            arguments: { command: row.command },
-          },
-        ],
-      },
-    ] as unknown as Message[],
-    stderr: "",
-    usage: {
-      input: 0,
-      output: 0,
-      cacheRead: 0,
-      cacheWrite: 0,
-      cost: 0,
-      contextTokens: 0,
-      turns: 0,
-    },
-    progress: undefined as unknown as StreamingProgress,
-  };
-  const makeDetails = () =>
-    ({
-      mode: "single" as const,
-      agentScope: "both" as const,
-      projectAgentsDir: null,
-      results: [],
-    }) as SubagentDetails;
-  const emit = makeEmitUpdate(
-    result as unknown as Parameters<typeof makeEmitUpdate>[0],
-    undefined,
-    makeDetails,
-  );
-  emit({
-    toolCallId: "tc-1",
-    toolActivity: {
-      toolName: "bash",
-      inputSummary: row.inputSummary,
-    },
-  });
-  expect(result.progress?.activeToolActivity?.inputSummary).toBe(
-    row.expectedInputSummary,
-  );
-  expect(result.progress?.activeToolActivity?.toolName).toBe("bash");
-});
-
-test("makeEmitUpdate merge preserves instanceName and child from incoming activity", () => {
-  const result = {
-    agent: "test-agent",
-    agentSource: "user" as const,
-    task: "test task",
-    exitCode: 0,
-    finalOutput: "",
-    messages: [
-      {
-        role: "assistant",
-        content: [
-          {
-            type: "toolCall" as const,
-            id: "tc-1",
-            name: "subagent",
-            arguments: { agent: "builder" },
-          },
-        ],
-      },
-    ] as unknown as Message[],
-    stderr: "",
-    usage: {
-      input: 0,
-      output: 0,
-      cacheRead: 0,
-      cacheWrite: 0,
-      cost: 0,
-      contextTokens: 0,
-      turns: 0,
-    },
-    progress: undefined as unknown as StreamingProgress,
-  };
-  const makeDetails = () =>
-    ({
-      mode: "single" as const,
-      agentScope: "both" as const,
-      projectAgentsDir: null,
-      results: [],
-    }) as SubagentDetails;
-  const emit = makeEmitUpdate(
-    result as unknown as Parameters<typeof makeEmitUpdate>[0],
-    undefined,
-    makeDetails,
-  );
-  emit({
-    toolCallId: "tc-1",
-    toolActivity: {
-      toolName: "subagent",
-      inputSummary: "coder",
-      instanceName: "sharp-finch",
-      child: {
-        toolName: "bash",
-        inputSummary: "bash: cargo build",
-      },
-    },
-  });
-  expect(result.progress?.activeToolActivity).toEqual({
-    toolName: "subagent",
-    inputSummary: "coder",
-    instanceName: "sharp-finch",
-    child: {
-      toolName: "bash",
-      inputSummary: "bash: cargo build",
-    },
-  });
-  expect(result.progress?.activityText).toBe(
-    "coder sharp-finch - bash: cargo build",
-  );
-});
-
-import { describe } from "bun:test";
-
-describe("ToolActivity ordinal merge preservation", () => {
-  test("preserves incoming ordinal when tool names match", () => {
-    const result = makeRuntimeResult({
-      agent: "test",
-      agentSource: "user",
-      task: "task",
-    });
-    result.messages = [];
-    const emitUpdate = makeEmitUpdate(result, undefined, makeSubagentDetails);
-    emitUpdate({
-      toolCallId: "tc-1",
-      toolActivity: {
-        toolName: "subagent",
-        inputSummary: "subagent: build",
-        instanceName: "brave-otter",
-        ordinal: 2,
-      },
-    });
-    expect(result.progress?.activeToolActivity?.ordinal).toBe(2);
-    expect(result.progress?.activeToolActivity?.instanceName).toBe(
-      "brave-otter",
-    );
-  });
-
-  test("recursively preserves child ordinal through merges", () => {
-    const result = makeRuntimeResult({
-      agent: "test",
-      agentSource: "user",
-      task: "task",
-    });
-    result.messages = [];
-    const emitUpdate = makeEmitUpdate(result, undefined, makeSubagentDetails);
-    emitUpdate({
-      toolCallId: "tc-1",
-      toolActivity: {
-        toolName: "subagent",
-        inputSummary: "outer",
-        instanceName: "outer-inst",
-        ordinal: 2,
-        child: { toolName: "bash", inputSummary: "ls" },
-      },
-    });
-    expect(result.progress?.activeToolActivity?.ordinal).toBe(2);
-    expect(result.progress?.activeToolActivity?.child?.inputSummary).toBe("ls");
-  });
-});
-
 describe("deriveStreamingProgress message filtering", () => {
   test("ignores tool-call parts on non-assistant messages", () => {
-    const result = makeRuntimeResult({
-      agent: "test",
-      agentSource: "user",
-      task: "task",
-    });
+    const result = makeRuntimeResult();
     result.messages = [
       {
         role: "user",
@@ -1227,11 +323,7 @@ describe("deriveStreamingProgress message filtering", () => {
   });
 
   test("skips assistant messages without array content", () => {
-    const result = makeRuntimeResult({
-      agent: "test",
-      agentSource: "user",
-      task: "task",
-    });
+    const result = makeRuntimeResult();
     result.messages = [
       { role: "assistant", content: undefined },
       { role: "assistant", content: null },
@@ -1244,11 +336,7 @@ describe("deriveStreamingProgress message filtering", () => {
   });
 
   test("collects only toolCall parts from mixed assistant content", () => {
-    const result = makeRuntimeResult({
-      agent: "test",
-      agentSource: "user",
-      task: "task",
-    });
+    const result = makeRuntimeResult();
     result.messages = [
       {
         role: "assistant",
@@ -1261,6 +349,12 @@ describe("deriveStreamingProgress message filtering", () => {
             arguments: { command: "ls" },
           },
           { type: "text", text: "aftermath" },
+          {
+            type: "toolCall",
+            id: "tc-2",
+            name: "read",
+            arguments: { path: "file.ts" },
+          },
         ],
       },
     ] as unknown as Message[];
@@ -1270,44 +364,19 @@ describe("deriveStreamingProgress message filtering", () => {
 
     expect(result.progress?.toolCalls).toEqual([
       { id: "tc-1", preview: "bash: ls" },
+      { id: "tc-2", preview: "read: file.ts" },
     ]);
-    expect(result.progress?.lastToolPreview).toBe("bash: ls");
-    expect(result.progress?.activeToolActivity).toEqual({
-      toolName: "bash",
-      inputSummary: "bash: ls",
-    });
+    expect(result.progress?.lastToolPreview).toBe("read: file.ts");
+    expect(result.progress?.activeToolActivity).toBeUndefined();
   });
 
   test("tracks the last tool call across messages", () => {
     const result = makeRuntimeResult({
-      agent: "test",
-      agentSource: "user",
-      task: "task",
+      messages: [
+        makeToolCallMessage("bash", { command: "ls" }, "tc-1"),
+        makeToolCallMessage("bash", { command: "pwd" }, "tc-2"),
+      ],
     });
-    result.messages = [
-      {
-        role: "assistant",
-        content: [
-          {
-            type: "toolCall",
-            id: "tc-1",
-            name: "bash",
-            arguments: { command: "ls" },
-          },
-        ],
-      },
-      {
-        role: "assistant",
-        content: [
-          {
-            type: "toolCall",
-            id: "tc-2",
-            name: "bash",
-            arguments: { command: "pwd" },
-          },
-        ],
-      },
-    ] as unknown as Message[];
     const emitUpdate = makeEmitUpdate(result, undefined, makeSubagentDetails);
 
     emitUpdate();
@@ -1317,108 +386,63 @@ describe("deriveStreamingProgress message filtering", () => {
       { id: "tc-2", preview: "bash: pwd" },
     ]);
     expect(result.progress?.lastToolPreview).toBe("bash: pwd");
-    expect(result.progress?.activeToolActivity).toEqual({
-      toolName: "bash",
-      inputSummary: "bash: pwd",
-    });
+    expect(result.progress?.activeToolActivity).toBeUndefined();
   });
 });
 
 describe("makeEmitUpdate details slicing", () => {
-  test("passes messages after the last assistant text anchor to makeDetails", () => {
-    const messages = [
-      { role: "assistant", content: [{ type: "text", text: "first" }] },
-      {
-        role: "assistant",
-        content: [
-          {
-            type: "toolCall",
-            id: "tc-1",
-            name: "bash",
-            arguments: { command: "ls" },
-          },
-        ],
-      },
-      { role: "assistant", content: [{ type: "text", text: "second" }] },
-    ] as unknown as Message[];
-    const result = makeRuntimeResult({
-      agent: "test",
-      agentSource: "user",
-      task: "task",
-      messages,
-    });
-    const captured: {
-      includeMessages?: boolean;
-      recentMessages?: Message[];
-    }[] = [];
-    const emitUpdate = makeEmitUpdate(
-      result,
-      () => {},
-      (results, options) => {
-        captured.push(options ?? {});
-        return makeSubagentDetails(results);
-      },
-    );
+  const textMessage = (text: string): Message =>
+    ({ role: "assistant", content: [{ type: "text", text }] }) as Message;
 
-    emitUpdate();
-
-    expect(captured).toHaveLength(1);
-    expect(captured[0]?.includeMessages).toBe(true);
-    expect(captured[0]?.recentMessages).toHaveLength(1);
-    expect(captured[0]?.recentMessages?.[0]).toBe(messages[2]);
-  });
-
-  test("falls back to the last five messages when no text anchor exists", () => {
-    const messages = Array.from({ length: 10 }, (_, i) => ({
-      role: "assistant",
-      content: [
-        {
-          type: "toolCall",
-          id: `tc-${i}`,
-          name: "bash",
-          arguments: { command: `cmd-${i}` },
-        },
+  test.each<{ name: string; messages: Message[]; anchor: number }>([
+    {
+      name: "the last of several texts",
+      messages: [
+        textMessage("first"),
+        makeToolCallMessage("bash", { command: "ls" }),
+        textMessage("second"),
       ],
-    })) as unknown as Message[];
-    const result = makeRuntimeResult({
-      agent: "test",
-      agentSource: "user",
-      task: "task",
-      messages,
-    });
-    const captured: {
-      includeMessages?: boolean;
-      recentMessages?: Message[];
-    }[] = [];
+      anchor: 2,
+    },
+    {
+      name: "an opening text more than five messages back",
+      messages: [
+        textMessage("first"),
+        ...Array.from({ length: 6 }, (_, i) =>
+          makeToolCallMessage("bash", { command: `cmd-${i}` }, `tc-${i}`),
+        ),
+      ],
+      anchor: 0,
+    },
+    {
+      name: "the fifth from last without any text",
+      messages: Array.from({ length: 10 }, (_, i) =>
+        makeToolCallMessage("bash", { command: `cmd-${i}` }, `tc-${i}`),
+      ),
+      anchor: 5,
+    },
+  ])("passes messages from $name to makeDetails", ({ messages, anchor }) => {
+    const result = makeRuntimeResult({ messages });
+    const captured: unknown[] = [];
     const emitUpdate = makeEmitUpdate(
       result,
       () => {},
       (results, options) => {
-        captured.push(options ?? {});
+        captured.push(options);
         return makeSubagentDetails(results);
       },
     );
 
     emitUpdate();
 
-    expect(captured[0]?.recentMessages).toHaveLength(5);
-    expect(captured[0]?.recentMessages?.[0]).toBe(messages[5]);
-    expect(captured[0]?.recentMessages?.[4]).toBe(messages[9]);
+    expect(captured).toEqual([
+      { includeMessages: true, recentMessages: messages.slice(anchor) },
+    ]);
   });
 });
 
 test("emits an empty activityText verbatim instead of the running fallback", () => {
-  const result = makeRuntimeResult({
-    agent: "test",
-    agentSource: "user",
-    task: "task",
-    messages: [
-      {
-        role: "assistant",
-        content: [{ type: "toolCall", id: "tc-1", name: "", arguments: {} }],
-      },
-    ] as unknown as Message[],
-  });
+  const result = makeRuntimeResult();
   const texts: string[] = [];
   const emitUpdate = makeEmitUpdate(
     result,
@@ -1428,32 +452,182 @@ test("emits an empty activityText verbatim instead of the running fallback", () 
     makeSubagentDetails,
   );
 
-  emitUpdate();
+  startCall(emitUpdate, "tc-1", "");
 
   expect(result.progress?.activityText).toBe("");
   expect(texts).toContain("");
   expect(texts).not.toContain("(running...)");
 });
 
-describe("makeEmitUpdate clears stale activityText when rendering yields undefined", () => {
-  test("clears activityText when a merged tool activity cannot be rendered", () => {
-    const result = makeRuntimeResult({
-      agent: "test",
-      agentSource: "user",
-      task: "task",
-    });
-    result.messages = [makeToolCallMessage("bash", { command: "ls" })];
-    const emitUpdate = makeEmitUpdate(result, undefined, makeSubagentDetails);
+describe("execution-driven activity selection", () => {
+  test("holds the earliest subagent and hands off on end", () => {
+    const result = makeRuntimeResult();
+    const texts: string[] = [];
+    const emitUpdate = makeEmitUpdate(
+      result,
+      (partial) => texts.push(partial.content[0]?.text ?? ""),
+      makeSubagentDetails,
+    );
+
+    startCall(emitUpdate, "bash-1", "bash", { command: "ls" });
+    expect(result.progress?.activityText).toBe("bash: ls");
+    startCall(emitUpdate, "bash-2", "bash", { command: "echo second" });
+    expect(result.progress?.activityText).toBe("bash: ls");
+    startCall(emitUpdate, "sub-1", "subagent", { agent: "builder" });
+    startCall(emitUpdate, "sub-2", "subagent", { agent: "writer" });
+    expect(result.progress?.activeToolActivity?.inputSummary).toBe(
+      "subagent: builder",
+    );
 
     emitUpdate({
-      toolCallId: "tc-1",
+      kind: "update",
+      toolCallId: "sub-2",
       toolActivity: {
-        toolName: "unrenderable",
-        inputSummary: "unrenderable: x",
+        toolName: "subagent",
+        inputSummary: "subagent: writer",
+        instanceName: "swift-otter",
+        child: { toolName: "bash", inputSummary: "bash: build" },
       },
     });
+    emitUpdate({
+      kind: "update",
+      toolCallId: "bash-1",
+      toolActivity: { toolName: "bash", inputSummary: "bash: pwd" },
+    });
+    expect(result.progress?.activeToolActivity?.inputSummary).toBe(
+      "subagent: builder",
+    );
 
-    expect(result.progress?.activeToolActivity?.toolName).toBe("unrenderable");
-    expect(result.progress).not.toHaveProperty("activityText");
+    emitUpdate({ kind: "end", toolCallId: "sub-1" });
+    expect(result.progress?.activeToolActivity?.instanceName).toBe(
+      "swift-otter",
+    );
+    expect(result.progress?.activeToolActivity?.child?.inputSummary).toBe(
+      "bash: build",
+    );
+    emitUpdate({ kind: "end", toolCallId: "sub-2" });
+    expect(result.progress?.activeToolActivity?.toolName).toBe("bash");
+    expect(result.progress?.activeToolActivity?.inputSummary).toBe("bash: pwd");
+    emitUpdate({ kind: "end", toolCallId: "bash-1" });
+    expect(result.progress?.activeToolActivity?.inputSummary).toBe(
+      "bash: echo second",
+    );
+    emitUpdate({ kind: "end", toolCallId: "bash-2" });
+    expect(result.progress?.activeToolActivity).toBeUndefined();
+    expect(result.progress?.activityText).toBeUndefined();
+    expect(texts.at(-1)).toBe("(running...)");
+  });
+
+  test("assistant messages and unknown execution events do not open calls", () => {
+    const result = makeRuntimeResult({
+      messages: [makeToolCallMessage("bash", { command: "ls" }, "ghost")],
+    });
+    const details: SubagentDetails[] = [];
+    const emitUpdate = makeEmitUpdate(
+      result,
+      (partial) => details.push(partial.details),
+      makeSubagentDetails,
+    );
+
+    emitUpdate();
+    expect(result.progress?.toolCalls).toEqual([
+      { id: "ghost", preview: "bash: ls" },
+    ]);
+    expect(result.progress?.activeToolActivity).toBeUndefined();
+    emitUpdate({
+      kind: "update",
+      toolCallId: "ghost",
+      toolActivity: { toolName: "bash", inputSummary: "bash: changed" },
+    });
+    emitUpdate({ kind: "end", toolCallId: "ghost" });
+    expect(result.progress?.activeToolActivity).toBeUndefined();
+
+    startCall(emitUpdate, "ghost", "bash", { command: "ls" });
+    expect(result.progress?.activityText).toBe("bash: ls");
+    emitUpdate({ kind: "end", toolCallId: "ghost" });
+    result.messages.push(toolResultMessage());
+    emitUpdate();
+    expect(result.progress?.activeToolActivity).toBeUndefined();
+    expect(
+      details.at(-1)?.results[0]?.progress?.activeToolActivity,
+    ).toBeUndefined();
+    expect(details.at(-1)?.results[0]?.progress?.toolCalls).toHaveLength(1);
+  });
+
+  test("ignores an update that arrives after its call ended", () => {
+    const result = makeRuntimeResult();
+    const emitUpdate = makeEmitUpdate(result, undefined, makeSubagentDetails);
+
+    startCall(emitUpdate, "late", "bash", { command: "ls" });
+    emitUpdate({ kind: "end", toolCallId: "late" });
+    emitUpdate({
+      kind: "update",
+      toolCallId: "late",
+      toolActivity: { toolName: "bash", inputSummary: "bash: late" },
+    });
+
+    expect(result.progress?.activeToolActivity).toBeUndefined();
+  });
+
+  test("moves a restarted call id behind the calls already open", () => {
+    const result = makeRuntimeResult();
+    const emitUpdate = makeEmitUpdate(result, undefined, makeSubagentDetails);
+
+    startCall(emitUpdate, "reused", "bash", { command: "ls" });
+    startCall(emitUpdate, "open", "bash", { command: "pwd" });
+    startCall(emitUpdate, "reused", "bash", { command: "echo again" });
+
+    expect(result.progress?.activityText).toBe("bash: pwd");
+  });
+
+  test("returns to the start preview when a later update omits its summary", () => {
+    const result = makeRuntimeResult();
+    const emitUpdate = makeEmitUpdate(result, undefined, makeSubagentDetails);
+
+    startCall(emitUpdate, "tc-1", "subagent", { agent: "builder" });
+    for (const inputSummary of ["bash: scan src", "subagent"]) {
+      emitUpdate({
+        kind: "update",
+        toolCallId: "tc-1",
+        toolActivity: { toolName: "subagent", inputSummary },
+      });
+    }
+
+    expect(result.progress?.activityText).toBe("subagent: builder");
+  });
+
+  test("keeps open-call state isolated per reader", () => {
+    const first = makeRuntimeResult();
+    const second = makeRuntimeResult();
+    const emitFirst = makeEmitUpdate(first, undefined, makeSubagentDetails);
+    const emitSecond = makeEmitUpdate(second, undefined, makeSubagentDetails);
+
+    startCall(emitFirst, "shared", "subagent", { agent: "builder" });
+    startCall(emitSecond, "shared", "bash", { command: "ls" });
+    expect(first.progress?.activeToolActivity?.toolName).toBe("subagent");
+    expect(second.progress?.activeToolActivity?.toolName).toBe("bash");
+
+    emitFirst({ kind: "end", toolCallId: "shared" });
+    expect(first.progress?.activeToolActivity).toBeUndefined();
+    expect(second.progress?.activeToolActivity?.toolName).toBe("bash");
+    emitSecond({
+      kind: "update",
+      toolCallId: "shared",
+      toolActivity: { toolName: "bash", inputSummary: "bash: pwd" },
+    });
+    expect(first.progress?.activeToolActivity).toBeUndefined();
+    expect(second.progress?.activeToolActivity?.inputSummary).toBe("bash: pwd");
+  });
+
+  test("sanitizes execution start previews", () => {
+    const result = makeRuntimeResult();
+    const emitUpdate = makeEmitUpdate(result, undefined, makeSubagentDetails);
+
+    startCall(emitUpdate, "secret-call", "read", {
+      path: "secret-token.yaml",
+    });
+
+    expect(result.progress?.activeToolActivity?.inputSummary).toBe("read");
+    expect(result.progress?.activityText).toBe("read");
   });
 });
