@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import {
   attachChildSubtree,
   queryInstanceUsage,
@@ -793,6 +793,47 @@ describe("usage-ledger", () => {
     expect(nestedQuery?.rollup.instances).toBe(2);
     expect(nestedQuery?.rollup.usage.input).toBe(40);
     expect(queryInstanceUsage("omitted-id")).toBeUndefined();
+  });
+
+  test("reads live and restored roots by id without sorting or scanning other roots", () => {
+    registerRootInstance({
+      id: "live-root",
+      agent: "planner",
+      instanceName: "live-name",
+      startedAt: 1_000,
+    });
+    restoreSessionRuns([
+      makeBoundaryNode({
+        id: "restored-root",
+        agent: "worker",
+        instanceName: "live-root",
+        ordinal: 1,
+        startedAt: 2_000,
+        status: "success",
+        durationMs: 100,
+      }),
+    ]);
+
+    const sortSpy = spyOn(Array.prototype, "sort");
+    const valuesSpy = spyOn(Map.prototype, "values");
+    const foundIds = [
+      queryRootRunUsage("live-root")?.run.id,
+      queryRootRunUsage("restored-root")?.run.id,
+      queryInstanceUsage("live-root")?.instance.id,
+      queryInstanceUsage("restored-root")?.instance.id,
+    ];
+    // Assertions may sort or iterate too, so read the counts first.
+    const sortCalls = sortSpy.mock.calls.length;
+    const valuesCalls = valuesSpy.mock.calls.length;
+
+    expect(foundIds).toEqual([
+      "live-root",
+      "restored-root",
+      "live-root",
+      "restored-root",
+    ]);
+    expect(sortCalls).toBe(0);
+    expect(valuesCalls).toBe(0);
   });
 
   test("returns deep-cloned immutable query results isolated from caller mutations", () => {

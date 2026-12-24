@@ -71,6 +71,10 @@ function findNodeInTree(
   return undefined;
 }
 
+function findRootRecordById(id: string): InternalRootRecord | undefined {
+  return rootsById.get(id) ?? restoredById.get(id);
+}
+
 function findNodeInRoots(id: string): UsageInstanceNode | undefined {
   for (const record of rootsById.values()) {
     const found = findNodeInTree(record.node, id);
@@ -381,10 +385,9 @@ export function queryRootRunUsage(
   query: string,
 ): RunUsageQueryResult | undefined {
   if (!isNonEmptyString(query)) return undefined;
-  const records = getAllRecords();
   const match =
-    records.find((record) => record.node.id === query) ??
-    records.find((record) => record.node.instanceName === query);
+    findRootRecordById(query) ??
+    getAllRecords().find((record) => record.node.instanceName === query);
   if (!match) return undefined;
   return {
     run: cloneUsageInstanceNode(match.node),
@@ -394,6 +397,8 @@ export function queryRootRunUsage(
 
 function findHeldNode(requestId: string): UsageInstanceNode | undefined {
   if (!isNonEmptyString(requestId)) return undefined;
+  const root = findRootRecordById(requestId);
+  if (root) return root.node;
   for (const record of getAllRecords()) {
     const found = findNodeInTree(record.node, requestId);
     if (found) return found;
