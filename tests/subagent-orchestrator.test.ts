@@ -13,6 +13,7 @@ import {
 } from "../src/orchestration/run-queue.js";
 import * as runRegistry from "../src/orchestration/run-registry.js";
 import {
+  cancelAllRunJobs,
   listRunJobs,
   resetRunRegistry,
 } from "../src/orchestration/run-registry.js";
@@ -241,26 +242,54 @@ test("subagent tool registers independent job per invocation", async () => {
   await waitForRunJobsCleared();
 });
 
-test("prepareSubagentJob returns aborted when host signal fires during sendMessage", async () => {
-  const sentMessages: SendMessageArg[] = [];
-  const controller = new AbortController();
-  const { tool, cwd } = await setupTest({
-    sendMessage: (msg) => {
-      sentMessages.push(msg);
-      controller.abort();
+test.each([
+  {
+    name: "host signal fires",
+    abort: (controller: AbortController) => controller.abort(),
+    reason: "Aborted",
+  },
+  {
+    name: "job is cancelled",
+    abort: () => {
+      cancelAllRunJobs("stopped by user");
     },
-  });
-  const result = await runTool(
-    tool,
-    { agent: "hang", task: "test" },
-    makeBareCtx(cwd),
-    controller.signal,
-  );
-  expect((result.content[0] as TextContent).text).toBe("Canceled");
-  const requestId = requestIdOf(sentMessages);
-  expect(getProgressState(requestId)?.status).toBe("cancelled");
-  expect(listRunJobs()).toHaveLength(0);
-});
+    reason: "stopped by user",
+  },
+])(
+  "prepareSubagentJob returns aborted and redraws when $name during sendMessage",
+  async ({ abort, reason }) => {
+    const sentMessages: SendMessageArg[] = [];
+    const statusUpdates: [string, string | undefined][] = [];
+    const controller = new AbortController();
+    const { tool, cwd } = await setupTest({
+      sendMessage: (msg) => {
+        sentMessages.push(msg);
+        abort(controller);
+      },
+    });
+    const result = await runTool(
+      tool,
+      { agent: "hang", task: "test" },
+      makeLaunchCtx(cwd, {
+        ui: {
+          setStatus: (key: string, text: string | undefined) =>
+            statusUpdates.push([key, text]),
+        } as unknown as ExtensionContext["ui"],
+      }),
+      controller.signal,
+    );
+    expect((result.content[0] as TextContent).text).toBe("Canceled");
+    const requestId = requestIdOf(sentMessages);
+    expect(getProgressState(requestId)?.status).toBe("cancelled");
+    expect(getProgressState(requestId)?.errorText).toBe(reason);
+    expect(listRunJobs()).toHaveLength(0);
+    const key = `subagent-progress:${requestId}`;
+    expect(statusUpdates).toEqual([
+      [key, expect.any(String)],
+      [key, undefined],
+    ]);
+  },
+);
 
 test("startSubagentJob depth 0 cancels in setImmediate when signal already aborted", async () => {
   const sentMessages: SendMessageArg[] = [];
