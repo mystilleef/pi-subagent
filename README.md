@@ -170,8 +170,9 @@ the `/run-after` queue.
   - It names the innermost agent at work, after the agent that called
     it. The job's own agent shows no parent, and `#<n>` starts at `#2`.
   - Among parallel calls, the oldest running child agent leads, then the
-    oldest other tool. After the last call ends, the calling agent shows
-    `thinking`. Progress cards follow the same calls.
+    oldest other tool. After the last call ends, a finished tool stays
+    shown until the next call starts, while a finished child agent gives
+    way to `thinking`. Progress cards follow the same calls.
   - The action shows the tool name, `thinking`, or `(hidden)`, never
     arguments or paths.
   - `quiet <elapsed>` follows after `30 s` without an update from the
