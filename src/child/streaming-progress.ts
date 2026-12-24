@@ -36,6 +36,12 @@ interface OpenToolCall {
   activity: ToolActivity;
 }
 
+/** One reader's open calls, plus the ended tool shown while none runs. */
+interface CallTimeline {
+  readonly openCalls: Map<string, OpenToolCall>;
+  lastEnded?: ToolActivity | undefined;
+}
+
 type ToolCallUpdate =
   | {
       kind: "start";
@@ -74,25 +80,45 @@ function updateToolCall(
   };
 }
 
-function applyToolCallUpdate(
-  openCalls: Map<string, OpenToolCall>,
-  update: ToolCallUpdate,
+/**
+ * Most tools end too fast to read, so the ended call's start preview stays
+ * shown until another call opens. A delegation leaves nothing behind, keeping
+ * a finished agent from looking active.
+ */
+function endToolCall(
+  timeline: CallTimeline,
+  { toolCallId }: Extract<ToolCallUpdate, { kind: "end" }>,
 ): void {
-  if (update.kind === "start") startToolCall(openCalls, update);
-  else if (update.kind === "update") updateToolCall(openCalls, update);
-  else openCalls.delete(update.toolCallId);
+  const call = timeline.openCalls.get(toolCallId);
+  if (!call) return;
+  timeline.openCalls.delete(toolCallId);
+  const { toolName } = call.activity;
+  timeline.lastEnded =
+    toolName === SUBAGENT_TOOL_NAME
+      ? undefined
+      : { toolName, inputSummary: call.preview };
 }
 
-/** Keep the oldest delegated call ahead of all other tools. */
-function selectOpenActivity(
-  openCalls: Map<string, OpenToolCall>,
-): ToolActivity | undefined {
+function applyToolCallUpdate(
+  timeline: CallTimeline,
+  update: ToolCallUpdate,
+): void {
+  if (update.kind === "start") startToolCall(timeline.openCalls, update);
+  else if (update.kind === "update") updateToolCall(timeline.openCalls, update);
+  else endToolCall(timeline, update);
+}
+
+/** Oldest delegated call, then oldest other call, then the last ended tool. */
+function selectActivity({
+  openCalls,
+  lastEnded,
+}: CallTimeline): ToolActivity | undefined {
   let earliestOther: ToolActivity | undefined;
   for (const { activity } of openCalls.values()) {
     if (activity.toolName === SUBAGENT_TOOL_NAME) return activity;
     earliestOther ??= activity;
   }
-  return earliestOther;
+  return earliestOther ?? lastEnded;
 }
 
 export type EmitUpdateFn = (update?: ToolCallUpdate) => void;
@@ -106,14 +132,14 @@ export function makeEmitUpdate(
   ) => SubagentDetails,
 ): EmitUpdateFn {
   // Each reader owns its call timeline; parallel readers never share focus.
-  const openCalls = new Map<string, OpenToolCall>();
+  const timeline: CallTimeline = { openCalls: new Map() };
   return (update) => {
-    if (update) applyToolCallUpdate(openCalls, update);
+    if (update) applyToolCallUpdate(timeline, update);
     const msgs = result.messages;
     const anchorIdx = findLastAssistantTextMessage(msgs);
     const recentMessages =
       anchorIdx >= 0 ? msgs.slice(anchorIdx) : msgs.slice(-5);
-    const activeToolActivity = selectOpenActivity(openCalls);
+    const activeToolActivity = selectActivity(timeline);
     const activityText = renderToolActivity(activeToolActivity);
     result.progress = {
       ...deriveStreamingProgress(msgs),

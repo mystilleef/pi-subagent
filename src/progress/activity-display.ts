@@ -159,7 +159,7 @@ export function actionPiece(described: ActivityDisplay): DisplayPiece {
 /**
  * Projects a ToolActivity chain into role-tagged display pieces within a
  * visible-width budget: `[… › ][<identity> › ]<action>`, where `<action>`
- * reads `<tool>[ <target>]` or `thinking` while no tool runs. Stored text
+ * reads `<tool>[ <target>]` or `thinking` without a tool to show. Stored text
  * stays untouched. Overflow shortens the target, then drops it, then cuts
  * the whole line. Path targets shorten against `anchors`, the pi process
  * directories by default.

@@ -2,6 +2,11 @@ import { describe, expect, test } from "bun:test";
 import type { Message } from "@earendil-works/pi-ai";
 import { runSingleAgent } from "../src/child/process.js";
 import { makeEmitUpdate } from "../src/child/streaming-progress.js";
+import {
+  createProgressState,
+  getProgressState,
+} from "../src/progress/progress-state.js";
+import { patchProgressFromDetails } from "../src/progress/result-details.js";
 import type { SubagentDetails, ToolActivity } from "../src/shared/types.js";
 import {
   emitAgentEnd,
@@ -513,9 +518,82 @@ describe("execution-driven activity selection", () => {
       "bash: echo second",
     );
     emitUpdate({ kind: "end", toolCallId: "bash-2" });
+    expect(texts.at(-1)).toBe("bash: echo second");
+  });
+
+  test("keeps an ended tool in the progress store until the next call starts", () => {
+    createProgressState("req-gap", "scout", "task");
+    const seenToolCallIds = new Set<string>();
+    const result = makeRuntimeResult();
+    const emitUpdate = makeEmitUpdate(
+      result,
+      ({ details }) =>
+        patchProgressFromDetails("req-gap", details, seenToolCallIds),
+      makeSubagentDetails,
+    );
+    const shownActivity = () => getProgressState("req-gap")?.activeToolActivity;
+    const readActivity = {
+      toolName: "read",
+      inputSummary: "read: src/index.ts",
+    };
+
+    startCall(emitUpdate, "read-1", "read", { path: "src/index.ts" });
+    emitUpdate({ kind: "end", toolCallId: "read-1" });
+    expect(shownActivity()).toEqual(readActivity);
+
+    result.messages.push(
+      toolResultMessage(),
+      makeToolCallMessage("bash", { command: "ls" }, "bash-1"),
+    );
+    emitUpdate();
+    expect(shownActivity()).toEqual(readActivity);
+
+    startCall(emitUpdate, "bash-1", "bash", { command: "ls" });
+    expect(shownActivity()).toEqual({
+      toolName: "bash",
+      inputSummary: "bash: ls",
+    });
+  });
+
+  test("shows no activity after a delegation ends last", () => {
+    const result = makeRuntimeResult();
+    const texts: string[] = [];
+    const emitUpdate = makeEmitUpdate(
+      result,
+      (partial) => texts.push(partial.content[0]?.text ?? ""),
+      makeSubagentDetails,
+    );
+
+    startCall(emitUpdate, "sub-1", "subagent", { agent: "builder" });
+    startCall(emitUpdate, "bash-1", "bash", { command: "ls" });
+    emitUpdate({ kind: "end", toolCallId: "bash-1" });
+    emitUpdate({ kind: "end", toolCallId: "sub-1" });
+
     expect(result.progress?.activeToolActivity).toBeUndefined();
     expect(result.progress?.activityText).toBeUndefined();
     expect(texts.at(-1)).toBe("(running...)");
+  });
+
+  test("drops nested agent activity once its wrapping tool ends", () => {
+    const result = makeRuntimeResult();
+    const emitUpdate = makeEmitUpdate(result, undefined, makeSubagentDetails);
+
+    startCall(emitUpdate, "wrap-1", "bash", { command: "ls" });
+    emitUpdate({
+      kind: "update",
+      toolCallId: "wrap-1",
+      toolActivity: {
+        toolName: "bash",
+        inputSummary: "subagent: builder",
+        child: { toolName: "subagent", inputSummary: "subagent: builder" },
+      },
+    });
+    emitUpdate({ kind: "end", toolCallId: "wrap-1" });
+
+    expect(result.progress?.activeToolActivity).toEqual({
+      toolName: "bash",
+      inputSummary: "bash: ls",
+    });
   });
 
   test("assistant messages and unknown execution events do not open calls", () => {
@@ -547,10 +625,6 @@ describe("execution-driven activity selection", () => {
     emitUpdate({ kind: "end", toolCallId: "ghost" });
     result.messages.push(toolResultMessage());
     emitUpdate();
-    expect(result.progress?.activeToolActivity).toBeUndefined();
-    expect(
-      details.at(-1)?.results[0]?.progress?.activeToolActivity,
-    ).toBeUndefined();
     expect(details.at(-1)?.results[0]?.progress?.toolCalls).toHaveLength(1);
   });
 
@@ -566,7 +640,7 @@ describe("execution-driven activity selection", () => {
       toolActivity: { toolName: "bash", inputSummary: "bash: late" },
     });
 
-    expect(result.progress?.activeToolActivity).toBeUndefined();
+    expect(result.progress?.activityText).toBe("bash: ls");
   });
 
   test("moves a restarted call id behind the calls already open", () => {
