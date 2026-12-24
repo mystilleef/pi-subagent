@@ -150,9 +150,9 @@ the `/run-after` queue.
 ### Live jobs widget and inspector
 
 ```text
-▎ scout › explorer able-fox → bash  ⟳1 ○3 · 2 agents │ ↳2 │   1m 5s │ /jobs live
-▎ starting                          ✓1 ○3 · 0 agents │ ↳- │   1m 5s │ /jobs live
-▎ failed: review bold-owl · dropped 2 queued        ✓1 ✗1 │   1m 9s │ /jobs live
+▎ scout › explorer able-fox → bash  ⟳1 ○3 · 2 agents | ↳2 |   1m 5s | /jobs live
+▎ starting                          ✓1 ○3 · 0 agents | ↳- |   1m 5s | /jobs live
+▎ failed: review bold-owl · dropped 2 queued        ✓1 ✗1 |   1m 9s | /jobs live
 ```
 
 - **Latest batch:** every job launched from idle until no job runs and
