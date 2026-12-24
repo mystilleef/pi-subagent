@@ -7,6 +7,7 @@
 
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { normalizeAndTruncate } from "../output/normalize.js";
+import { plural } from "../shared/plural.js";
 import type {
   AgentUsageRollup,
   StatusCounts,
@@ -30,6 +31,13 @@ import {
 export const SENSITIVE_PATTERN = /secret|token|password/i;
 
 export const REDACTED_PLACEHOLDER = "(running...)";
+
+/**
+ * Tool name of an activity rebuilt from its rendered text alone. The summary
+ * then holds that whole text, so readers must recover the real tool from it
+ * and test it for sensitive content.
+ */
+export const FLATTENED_TOOL_NAME = "tool";
 
 /** Ordinals render from #2; one-off instances keep their plain title. */
 function isDisplayOrdinal(ordinal: number | undefined): ordinal is number {
@@ -86,13 +94,19 @@ export function formatElapsed(ms: number): string {
 }
 
 /**
- * Format a running duration: whole seconds below one minute, since tenths
- * flicker on every render; `formatElapsed` above. Non-finite and
- * non-positive inputs (clock skew) render `0s`.
+ * Format a running duration: whole seconds below one minute, minutes and
+ * whole seconds below one hour, then hours and whole minutes. Tenths flicker
+ * on every render. Non-finite and non-positive inputs (clock skew) render
+ * `0s`.
  */
 export function formatLiveElapsed(ms: number): string {
   if (!Number.isFinite(ms) || ms <= 0) return "0s";
   if (ms < 60000) return `${Math.floor(ms / 1000)}s`;
+  if (ms >= 3_600_000) {
+    const hours = Math.floor(ms / 3_600_000);
+    const minutes = Math.floor((ms % 3_600_000) / 60_000);
+    return `${hours}h ${minutes}m`;
+  }
   return formatElapsed(ms);
 }
 
@@ -120,8 +134,9 @@ export function formatContextPercent(state: ContextUsage): string {
  * Format the one-line activity statistics every status card header shows:
  * tool count, context window usage, and elapsed time.
  *
- * Settled by default (`formatElapsed` tenths); pass `{ live: true }` for
- * running headers (`formatLiveElapsed` floored whole seconds).
+ * Settled by default (`formatElapsed`: tenths below one minute, then whole
+ * minutes and seconds); pass `{ live: true }` for running headers
+ * (`formatLiveElapsed`).
  *
  * @returns Single line, e.g. `"3 tools · 45% ctx · 12.3s"`
  */
@@ -131,9 +146,8 @@ export function formatActivityStats(
   elapsedMs: number,
   options?: { live?: boolean | undefined },
 ): string {
-  const toolLabel = toolCount === 1 ? "tool" : "tools";
   return [
-    `${toolCount} ${toolLabel}`,
+    plural(toolCount, "tool"),
     `${formatContextPercent(context)} ctx`,
     options?.live ? formatLiveElapsed(elapsedMs) : formatElapsed(elapsedMs),
   ].join(SEGMENT_SEPARATOR);
@@ -142,8 +156,8 @@ export function formatActivityStats(
 /**
  * Format the activity statistics for a subagent progress state. When the
  * subagent is still running (`durationMs` unset), elapsed is computed live
- * from `startTime` with floored whole-second precision; settled states keep
- * tenths.
+ * from `startTime` with `formatLiveElapsed` precision; settled states keep
+ * `formatElapsed` precision.
  */
 export function formatHeaderStats(state: SubagentProgressState): string {
   return formatActivityStats(
@@ -355,7 +369,7 @@ function sortTreeChildren(children: UsageInstanceNode[]): UsageInstanceNode[] {
  * omitted rollups keep totals exact. Descendants-only hides the root line
  * but still counts it toward the bound. Siblings sort by ascending
  * `startedAt`; omitted descendants render as `+<count> earlier` at child
- * indent. Running durations show whole seconds; settled ones keep tenths
+ * indent. Running durations use `formatLiveElapsed`; settled ones keep tenths
  * below one minute.
  */
 export function formatUsageTreePieces(

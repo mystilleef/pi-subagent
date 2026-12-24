@@ -27,6 +27,10 @@ import {
 import type { AgentConfig, ThinkingLevel } from "../src/agent/agents.js";
 import type { ModelRegistry } from "../src/child/model-resolution.js";
 import type { RuntimeResult } from "../src/child/result-builder.js";
+import {
+  type QueueNotify,
+  settleRunQueue,
+} from "../src/orchestration/run-queue.js";
 import type { SingleResult, SubagentDetails } from "../src/shared/types.js";
 import { restoreTestGlobals } from "./test-globals.js";
 
@@ -773,6 +777,21 @@ export const hangAgent: AgentConfig = {
 
 export function makeModelAgent(overrides: Partial<AgentConfig>): AgentConfig {
   return { ...hangAgent, ...overrides };
+}
+
+/** Settles the run queue as if the last running root just ended with `status`. */
+export function settleRoot(
+  status: "success" | "error" | "cancelled",
+  notify: QueueNotify = () => {},
+): void {
+  settleRunQueue({ status, drained: true, agentName: "root", notify });
+}
+
+/** Resolves after a scheduled queue launch runs up to its next real wait. */
+export function waitForNextTick(): Promise<void> {
+  return new Promise((resolve) => {
+    setImmediate(resolve);
+  });
 }
 
 export const makeSubagentDetails = (

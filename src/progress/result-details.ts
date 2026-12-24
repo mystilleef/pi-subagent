@@ -20,7 +20,11 @@ import {
   patchProgressState,
   type SubagentProgressState,
 } from "./progress.js";
-import { renderToolActivity, SENSITIVE_PATTERN } from "./progress-format.js";
+import {
+  FLATTENED_TOOL_NAME,
+  renderToolActivity,
+  SENSITIVE_PATTERN,
+} from "./progress-format.js";
 
 export type DetailsOptions = {
   includeMessages?: boolean;
@@ -87,7 +91,6 @@ function redactSensitiveDebugMessages(messages: unknown): unknown {
 
 function sanitizeProgressObject(
   progress: SingleResult["progress"],
-  _includeDebugMessages: boolean,
 ): StreamingProgress | undefined {
   if (!progress) return undefined;
   const { activityText, activeToolActivity, lastToolPreview, toolCalls } =
@@ -104,12 +107,8 @@ function sanitizeProgressObject(
 }
 
 function sanitizeTerminationObject(
-  termination: TerminationMetadata | undefined,
-  includeMessages: boolean,
-  includeDebugMessages: boolean,
-): TerminationMetadata | undefined {
-  if (!includeMessages || !includeDebugMessages || !termination)
-    return undefined;
+  termination: TerminationMetadata,
+): TerminationMetadata {
   const { cancelReason, terminationSignal, fallbackCause, ...termBase } =
     termination;
   return {
@@ -137,21 +136,14 @@ export function sanitizeResultDetails(
       ...(contextWindowTokens !== undefined && { contextWindowTokens }),
     },
   };
-  const progressValue = sanitizeProgressObject(progress, includeDebugMessages);
+  const progressValue = sanitizeProgressObject(progress);
   if (progressValue !== undefined) sanitized.progress = progressValue;
   if (includeMessages) {
-    sanitized.messages = options?.recentMessages
-      ? [...options.recentMessages]
-      : messages !== undefined
-        ? [...messages]
-        : undefined;
+    const shown = options?.recentMessages ?? messages;
+    sanitized.messages = shown && [...shown];
+    if (termination)
+      sanitized.termination = sanitizeTerminationObject(termination);
   }
-  const terminationValue = sanitizeTerminationObject(
-    termination,
-    includeMessages,
-    includeDebugMessages,
-  );
-  if (terminationValue !== undefined) sanitized.termination = terminationValue;
   return sanitized;
 }
 
@@ -190,43 +182,37 @@ export function patchProgressFromDetails(
   seenToolCallIds: Set<string>,
 ): void {
   const latestResult = getLatestResult(details);
-  const { newToolCallIds, lastToolPreview, activityText, activeToolActivity } =
+  const { newToolCallIds, activityText, activeToolActivity } =
     extractProgressFromDetails(details, seenToolCallIds);
   const current = getProgressState(requestId);
   if (!current) return;
   const patch: Partial<SubagentProgressState> = {
     toolCount: current.toolCount + newToolCallIds.length,
   };
-  let nextActivity: ToolActivity | undefined;
-  if (newToolCallIds.length > 0 && lastToolPreview) {
-    nextActivity = { toolName: "tool", inputSummary: lastToolPreview };
-  } else if (activeToolActivity) {
-    nextActivity = activeToolActivity;
-  } else if (activityText) {
-    nextActivity = { toolName: "tool", inputSummary: activityText };
-  } else if (current.activeToolActivity) {
-    nextActivity = current.activeToolActivity;
-  }
-  patch["activeToolActivity"] = nextActivity;
-  const renderedPreview = renderToolActivity(nextActivity);
-  if (renderedPreview) {
-    patch["lastToolPreview"] = renderedPreview;
+  if (latestResult?.progress) {
+    const nextActivity: ToolActivity | undefined =
+      activeToolActivity ??
+      (activityText
+        ? { toolName: FLATTENED_TOOL_NAME, inputSummary: activityText }
+        : undefined);
+    patch.activeToolActivity = nextActivity;
+    patch.lastToolPreview = renderToolActivity(nextActivity);
   }
   if (latestResult?.usage) {
-    patch["inputTokens"] = latestResult.usage.input;
-    patch["outputTokens"] = latestResult.usage.output;
-    patch["contextTokens"] = latestResult.usage.contextTokens;
-    patch["contextWindowTokens"] = latestResult.usage.contextWindowTokens;
+    patch.inputTokens = latestResult.usage.input;
+    patch.outputTokens = latestResult.usage.output;
+    patch.contextTokens = latestResult.usage.contextTokens;
+    patch.contextWindowTokens = latestResult.usage.contextWindowTokens;
   }
   if (latestResult?.model?.trim()) {
-    patch["modelDisplay"] = latestResult.model;
+    patch.modelDisplay = latestResult.model;
   }
   if (current.ordinal === undefined) {
     const ordinal = firstValidOrdinal(
       latestResult?.ordinal,
       details.usageTree?.ordinal,
     );
-    if (ordinal !== undefined) patch["ordinal"] = ordinal;
+    if (ordinal !== undefined) patch.ordinal = ordinal;
   }
   patchProgressState(requestId, patch);
 }

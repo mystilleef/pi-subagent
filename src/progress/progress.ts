@@ -39,6 +39,7 @@ import {
 } from "./progress-state.js";
 
 export { makeToolPreview } from "../output/normalize.js";
+export { extractProgressFromDetails } from "./details-progress.js";
 export {
   formatElapsed,
   formatHeaderStats,
@@ -48,7 +49,6 @@ export {
   cancelProgressState,
   clearProgressState,
   createProgressState,
-  extractProgressFromDetails,
   failProgressState,
   finalizeProgressState,
   getProgressState,

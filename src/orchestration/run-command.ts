@@ -2,9 +2,11 @@ import type {
   ExtensionAPI,
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
+import { plural } from "../shared/plural.js";
 import {
   appendQueuedTask,
   clearQueuedTasks,
+  getRunQueueSnapshot,
   listQueuedTasks,
   notifyLaunchRejection,
   queueNotify,
@@ -73,8 +75,9 @@ export async function runCommandHandler(
 
 /**
  * `/run-after [--debug] <agent> [task]`: resolves and trusts the agent before
- * choosing a path. With no root job and no queued task it launches at once
- * like `/run`; otherwise it appends the task at the queue tail.
+ * choosing a path. With no root job and no pending task, including one still
+ * awaiting approval, it launches at once like `/run`; otherwise it appends the
+ * task at the queue tail.
  */
 export async function runAfterCommandHandler(
   pi: ExtensionAPI,
@@ -96,16 +99,17 @@ export async function runAfterCommandHandler(
   const launchOptions: SubagentLaunchOptions = {
     approvedProjectDir: resolved.approvedProjectDir,
   };
-  if (listRunJobs().length === 0 && listQueuedTasks().length === 0) {
+  if (listRunJobs().length === 0 && getRunQueueSnapshot().pendingCount === 0) {
     await launchParsedRun(pi, ctx, parsed, launchOptions);
     return;
   }
   const position = appendQueuedTask({
     agentName,
     task,
-    launch: async () =>
+    launch: async (onRootCreated) =>
       startSubagentJob(pi, ctx, params, undefined, undefined, {
         ...launchOptions,
+        onRootCreated,
         discoveryCache: new Map(),
         settleQueueOnLaunchError: false,
       }),
@@ -126,7 +130,7 @@ export function runQueueCommandHandler(
     ctx.ui.notify(
       cleared === 0
         ? NO_QUEUED_TASKS_NOTICE
-        : `Cleared ${cleared} queued ${cleared === 1 ? "task" : "tasks"}.`,
+        : `Cleared ${plural(cleared, "queued task")}.`,
       "info",
     );
     return;

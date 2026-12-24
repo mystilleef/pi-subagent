@@ -1,14 +1,17 @@
 /**
- * Pure Batch Radar display policy and state preparation for the jobs widget.
- *
- * Owns visibility timing thresholds, display-mode selection, bar severity
- * precedence, per-job enrichment, and Row 2 priority ordering without TUI,
- * theme, or row-rendering dependencies.
+ * Pure policy for the one-row jobs widget: visibility window, one-pass batch
+ * summary, quiet threshold, and bar severity. Free of TUI, theme, and
+ * row-rendering dependencies.
  */
 
 import { contextPercent } from "../progress/progress-format.js";
-import type { SubagentProgressState } from "../progress/progress-state.js";
+import {
+  getSettledAt,
+  type LatestBatchProgressSnapshot,
+  type SubagentProgressState,
+} from "../progress/progress-state.js";
 import type { StatusCounts } from "../shared/types.js";
+import { createEmptyStatusCounts } from "../shared/usage-accounting.js";
 import type { WidgetBarSeverity } from "./semantic-style.js";
 
 const SHOW_AFTER_MS = 5000;
@@ -16,120 +19,83 @@ const LINGER_MS = 15_000;
 const QUIET_AFTER_MS = 30_000;
 const HIGH_CONTEXT_PCT = 80;
 
-export type DisplayMode = "hidden" | "single" | "escalated" | "linger";
-
-export interface EnrichedState {
-  readonly state: SubagentProgressState;
-  readonly ctxPct: number | undefined;
-  readonly isHighContext: boolean;
-  readonly descendants: number;
-  readonly quietMs: number;
-  readonly isQuiet: boolean;
-}
-
-/** Latest settlement timestamp when no batch jobs remain running. */
-export function computeSettledAt(
-  states: readonly SubagentProgressState[],
-  counts: StatusCounts,
-): number | undefined {
-  if (counts.running > 0) return undefined;
-  return Math.max(
-    ...states.map((state) => state.startTime + (state.durationMs ?? 0)),
-  );
-}
-
-/** Selects the visible radar mode, or `"hidden"` outside display windows. */
-export function selectDisplayMode(
-  opener: SubagentProgressState,
-  counts: StatusCounts,
-  queuedCount: number,
-  settledAt: number | undefined,
-  now: number,
-): DisplayMode {
-  if (counts.running === 0) {
-    if (
-      settledAt !== undefined &&
-      settledAt - opener.startTime >= SHOW_AFTER_MS &&
-      now >= settledAt &&
-      now - settledAt < LINGER_MS
-    ) {
-      return "linger";
-    }
-    return "hidden";
-  }
-  if (now - opener.startTime < SHOW_AFTER_MS) return "hidden";
-  if (
-    counts.running === 1 &&
-    counts.error === 0 &&
-    counts.cancelled === 0 &&
-    queuedCount === 0
-  ) {
-    return "single";
-  }
-  return "escalated";
-}
-
-function isHighContextPct(ctxPct: number | undefined): boolean {
-  return ctxPct !== undefined && ctxPct >= HIGH_CONTEXT_PCT;
-}
-
-/** Computes derived radar metrics for one batch progress state. */
-export function enrichState(
-  state: SubagentProgressState,
-  now: number,
-  descendantCount: (requestId: string) => number,
-): EnrichedState {
-  const ctxPct = contextPercent(state);
-  const quietMs =
-    state.status === "running" && state.lastUpdatedAt !== undefined
-      ? Math.max(0, now - state.lastUpdatedAt)
-      : 0;
-  return {
-    state,
-    ctxPct,
-    isHighContext: isHighContextPct(ctxPct),
-    descendants: descendantCount(state.requestId),
-    quietMs,
-    isQuiet: quietMs >= QUIET_AFTER_MS,
-  };
-}
-
-/** Precedence for the widget's 1-cell left severity bar. */
-export function computeBarSeverity(
-  counts: StatusCounts,
-  hasHighContext: boolean,
-  hasActiveDrop: boolean,
-  mode: Exclude<DisplayMode, "hidden">,
-): WidgetBarSeverity {
-  if (counts.error > 0) return "error";
-  if (hasHighContext || (mode === "linger" && hasActiveDrop)) return "warning";
-  if (counts.running > 0) return "running";
-  if (counts.cancelled > 0) return "cancelled";
-  return "success";
+/** Everything the row needs from the batch's root jobs. */
+export interface BatchSummary {
+  readonly counts: StatusCounts;
+  /** Running roots at 80% context or more; `counts.running` includes them. */
+  readonly highContextCount: number;
+  /** Running roots plus their running descendants. */
+  readonly runningAgents: number;
+  /** Earliest-started running root, held until it settles. */
+  readonly focus: SubagentProgressState | undefined;
+  /** Failed root that settled first. */
+  readonly firstFailure: SubagentProgressState | undefined;
 }
 
 /**
- * Orders Row 2 entries: errors, cancelled, high-ctx running, then normal
- * running. Runners never sort by update time, so child events keep slots still.
+ * Whether the batch shows now: from 5 s after its first launch until 15 s
+ * after it ends. A batch ending within its first 5 s never shows.
  */
-export function orderRowTwoEntries(
-  enriched: readonly EnrichedState[],
-): EnrichedState[] {
-  const errors = enriched
-    .filter((entry) => entry.state.status === "error")
-    .sort((a, b) => b.state.startTime - a.state.startTime);
-  const cancelled = enriched
-    .filter((entry) => entry.state.status === "cancelled")
-    .sort((a, b) => b.state.startTime - a.state.startTime);
-  const highCtx = enriched
-    .filter((entry) => entry.state.status === "running" && entry.isHighContext)
-    .sort(
-      (a, b) =>
-        (b.ctxPct ?? 0) - (a.ctxPct ?? 0) ||
-        a.state.startTime - b.state.startTime,
-    );
-  const normalRunning = enriched
-    .filter((entry) => entry.state.status === "running" && !entry.isHighContext)
-    .sort((a, b) => a.state.startTime - b.state.startTime);
-  return [...errors, ...cancelled, ...highCtx, ...normalRunning];
+export function isBatchVisible(
+  batch: LatestBatchProgressSnapshot,
+  now: number,
+): boolean {
+  const { openedAt, endedAt } = batch;
+  if ((endedAt ?? now) - openedAt < SHOW_AFTER_MS) return false;
+  return endedAt === undefined || (now >= endedAt && now - endedAt < LINGER_MS);
+}
+
+/**
+ * Summarizes root jobs, given in launch order, in one pass. Strict
+ * comparisons keep the earlier launch on equal timestamps.
+ */
+export function summarizeBatch(
+  states: readonly SubagentProgressState[],
+  countRunningDescendants: (requestId: string) => number,
+): BatchSummary {
+  const counts = createEmptyStatusCounts();
+  let highContextCount = 0;
+  let runningAgents = 0;
+  let focus: SubagentProgressState | undefined;
+  let firstFailure: SubagentProgressState | undefined;
+  for (const state of states) {
+    counts[state.status] += 1;
+    if (state.status === "running") {
+      if ((contextPercent(state) ?? 0) >= HIGH_CONTEXT_PCT)
+        highContextCount += 1;
+      runningAgents += 1 + countRunningDescendants(state.requestId);
+      if (!focus || state.startTime < focus.startTime) focus = state;
+    } else if (
+      state.status === "error" &&
+      (!firstFailure || getSettledAt(state) < getSettledAt(firstFailure))
+    ) {
+      firstFailure = state;
+    }
+  }
+  return { counts, highContextCount, runningAgents, focus, firstFailure };
+}
+
+/** Time since the root's last update, once it reaches the quiet threshold. */
+export function quietElapsed(
+  state: SubagentProgressState,
+  now: number,
+): number | undefined {
+  const quietMs = now - (state.lastUpdatedAt ?? state.startTime);
+  return quietMs >= QUIET_AFTER_MS ? quietMs : undefined;
+}
+
+/**
+ * Most severe batch state. A queue drop warns only once the batch ends, and a
+ * live batch without a running root still reads as running.
+ */
+export function computeBarSeverity(
+  batch: LatestBatchProgressSnapshot,
+  summary: BatchSummary,
+): WidgetBarSeverity {
+  const ended = batch.endedAt !== undefined;
+  if (summary.counts.error > 0) return "error";
+  if (summary.highContextCount > 0 || (ended && batch.droppedCount > 0))
+    return "warning";
+  if (!ended) return "running";
+  return summary.counts.cancelled > 0 ? "cancelled" : "success";
 }

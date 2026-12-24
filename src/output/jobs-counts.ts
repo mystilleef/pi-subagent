@@ -11,15 +11,6 @@ import type { StatusCounts } from "../shared/types.js";
 import { createEmptyStatusCounts } from "../shared/usage-accounting.js";
 import { type SubagentTheme, styleStatusCount } from "./semantic-style.js";
 
-/** Tallies progress states into a `StatusCounts` record. */
-export function countBatchStatuses(
-  states: readonly SubagentProgressState[],
-): StatusCounts {
-  const counts = createEmptyStatusCounts();
-  for (const state of states) counts[state.status] += 1;
-  return counts;
-}
-
 /** Joins formatted nonzero counts in `STATUS_COUNT_ORDER`. */
 export function formatOrderedCounts(
   counts: StatusCounts,
@@ -38,7 +29,9 @@ export function formatBatchCounts(
   states: readonly SubagentProgressState[],
   theme: SubagentTheme,
 ): string {
-  return formatOrderedCounts(countBatchStatuses(states), (status, count) =>
+  const counts = createEmptyStatusCounts();
+  for (const state of states) counts[state.status] += 1;
+  return formatOrderedCounts(counts, (status, count) =>
     styleStatusCount(theme, status, count),
   );
 }

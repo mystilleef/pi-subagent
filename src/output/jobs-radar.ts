@@ -1,42 +1,38 @@
 /**
- * Pure Batch Radar shed-ladder fitting and row rendering for the jobs widget
- * mounted above the editor.
+ * Pure layout of the one-row jobs widget: a severity bar, a left side naming
+ * one root's current agent or the batch outcome, and a flush-right batch
+ * summary.
  *
- * Delegates visibility timing, severity precedence, enrichment, and Row 2
- * ordering to `jobs-radar-policy.ts`. `jobs-line.ts` collects live snapshots
- * and calls `renderRadarRows`.
+ * The right side sizes first, from the width and its own content alone, so
+ * names on the left never move it. Each fragment gets styled once, whatever
+ * the batch size or the number of forms tried.
  */
 
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import {
-  keepsActivityAction,
-  renderToolActionPieces,
+  ACTIVITY_MARK,
+  type ActivityDisplay,
+  actionPiece,
+  describeActivity,
 } from "../progress/activity-display.js";
-import {
-  clipDisplayPieces,
-  type DisplayPiece,
-  ELLIPSIS,
-} from "../progress/display-pieces.js";
+import { clipDisplayPieces, ELLIPSIS } from "../progress/display-pieces.js";
 import { styleRunningActivity } from "../progress/progress.js";
 import {
-  formatElapsed,
   formatLiveElapsed,
-  formatStatusCount,
   identityPieces,
   SEGMENT_SEPARATOR,
 } from "../progress/progress-format.js";
 import {
+  type LatestBatchProgressSnapshot,
   STATUS_ICON,
   type SubagentProgressState,
 } from "../progress/progress-state.js";
-import type { StatusCounts } from "../shared/types.js";
+import { plural } from "../shared/plural.js";
 import { formatOrderedCounts } from "./jobs-counts.js";
 import {
+  type BatchSummary,
   computeBarSeverity,
-  type DisplayMode,
-  type EnrichedState,
-  enrichState,
-  orderRowTwoEntries,
+  quietElapsed,
 } from "./jobs-radar-policy.js";
 import {
   type SubagentTheme,
@@ -45,429 +41,204 @@ import {
   styleWidgetBar,
   styleWidgetStatus,
 } from "./semantic-style.js";
+import { formatTokens } from "./ui.js";
 
 /** Left bar (`▎`) plus trailing space occupy 2 columns. */
 export const BAR_PREFIX_WIDTH = 2;
 const RIGHT_DIVIDER = " │ ";
-/** Narrowest clipped error summary that still reads as a reason. */
-const MIN_ERROR_SUMMARY_WIDTH = 12;
+const HIGH_CONTEXT_GLYPH = "!";
+const PENDING_GLYPH = "○";
+const LEVEL_GLYPH = "↳";
+/** Columns a richer right form must leave for the left side. */
+const MIN_LEFT_WIDTH = 32;
+/** Widest live clock below 100 hours, such as `59m 59s` or `99h 59m`. */
+const CLOCK_WIDTH = 7;
+const SHORT_REASON_WIDTH = 12;
 
-type HintMode = "full" | "short" | "none";
+type RightItem = "agents" | "level" | "clock" | "fullHint" | "shortHint";
 
-interface ShedState {
-  readonly hintMode: HintMode;
-  readonly includeNickname: boolean;
-  readonly clipErrors: boolean;
-  readonly allowDropSlots: boolean;
-  readonly includeQuiet: boolean;
-  readonly includeAction: boolean;
-  readonly includeDesc: boolean;
-  readonly includeCtx: boolean;
-  readonly includeClock: boolean;
-}
-
-const FULL_SHED: ShedState = {
-  hintMode: "full",
-  includeNickname: true,
-  clipErrors: false,
-  allowDropSlots: false,
-  includeQuiet: true,
-  includeAction: true,
-  includeDesc: true,
-  includeCtx: true,
-  includeClock: true,
-};
-
-const SHED_DELTAS: readonly Partial<ShedState>[] = [
-  { hintMode: "short" },
-  { hintMode: "none" },
-  { includeNickname: false },
-  { clipErrors: true },
-  { allowDropSlots: true },
-  { includeQuiet: false },
-  { includeAction: false },
-  { includeDesc: false },
-  { includeCtx: false },
-  { includeClock: false },
+/** Items following the counts, richest form first; counts alone come last. */
+const RIGHT_FORMS: readonly (readonly RightItem[])[] = [
+  ["agents", "level", "clock", "fullHint"],
+  ["agents", "level", "clock", "shortHint"],
+  ["level", "clock", "shortHint"],
+  ["level", "clock"],
+  ["clock"],
 ];
 
-/** First non-`undefined` render down the shed ladder. */
-function firstFit(
-  render: (shed: ShedState) => string | undefined,
-): string | undefined {
-  for (const shed of SHED_LADDER) {
-    const fitted = render(shed);
-    if (fitted !== undefined) return fitted;
-  }
-  return undefined;
-}
-
-function buildShedLadder(): readonly [readonly ShedState[], ShedState] {
-  let current = FULL_SHED;
-  const ladder: ShedState[] = [current];
-  for (const delta of SHED_DELTAS) {
-    current = { ...current, ...delta };
-    ladder.push(current);
-  }
-  return [ladder, current];
-}
-
-const [SHED_LADDER, FINAL_SHED] = buildShedLadder();
-
-export interface RadarRenderInput {
+interface RadarRowInput {
   readonly theme: SubagentTheme;
+  /** Columns after the bar prefix; at least 1. */
   readonly available: number;
-  readonly opener: SubagentProgressState;
-  readonly states: readonly SubagentProgressState[];
-  readonly counts: StatusCounts;
-  readonly queuedCount: number;
-  readonly activeDropCount: number | undefined;
   readonly now: number;
-  readonly settledAt: number | undefined;
-  readonly mode: Exclude<DisplayMode, "hidden">;
+  readonly batch: LatestBatchProgressSnapshot;
+  readonly summary: BatchSummary;
   readonly fullHint: string;
   readonly shortHint: string;
-  readonly descendantCount: (requestId: string) => number;
 }
 
-interface RenderContext
-  extends Omit<RadarRenderInput, "states" | "mode" | "descendantCount"> {
-  readonly countsText: string;
-  readonly clock: string;
+/** Renders the visible batch as one row within `available` plus the bar. */
+export function renderRadarRow(input: RadarRowInput): string {
+  const { theme, available, batch, summary } = input;
+  const { focus } = summary;
+  const activity = focus && describeActivity(focus.activeToolActivity);
+  const level = activity && (activity.delegate?.level ?? 1);
+  const right = fitRight(input, level);
+  const rightWidth = visibleWidth(right);
+  const left = fitLeft(
+    focus && activity
+      ? runningForms(theme, focus, activity, input.now)
+      : idleForms(input),
+    available - rightWidth - 1,
+  );
+  const gap = " ".repeat(available - visibleWidth(left) - rightWidth);
+  const bar = styleWidgetBar(theme, computeBarSeverity(batch, summary));
+  return `${bar} ${left}${gap}${right}`;
 }
 
-/** Renders the severity-prefixed radar rows for a visible display mode. */
-export function renderRadarRows(input: RadarRenderInput): string[] {
-  const { states, mode, descendantCount, ...base } = input;
-  const enriched = states.map((state) =>
-    enrichState(state, base.now, descendantCount),
+/** Richest right form leaving `MIN_LEFT_WIDTH`, else clipped counts alone. */
+function fitRight(input: RadarRowInput, level: number | undefined): string {
+  const { theme, available, now, batch, summary } = input;
+  const counts = formatCounts(theme, summary, batch.pendingCount);
+  const live = batch.endedAt === undefined;
+  const metadata = (text: string) => style(theme, "metadata", text);
+  const agents = plural(
+    summary.runningAgents,
+    "agent",
+    formatTokens(summary.runningAgents),
   );
-  const hasHighContext = enriched.some(
-    (entry) => entry.state.status === "running" && entry.isHighContext,
-  );
-  const bar = `${styleWidgetBar(
-    base.theme,
-    computeBarSeverity(
-      base.counts,
-      hasHighContext,
-      base.activeDropCount !== undefined,
-      mode,
-    ),
-  )} `;
-  const ctx: RenderContext = {
-    ...base,
-    countsText: formatWidgetCounts(base.counts, base.theme),
-    clock: style(
-      base.theme,
-      "metadata",
-      formatLiveElapsed(base.now - base.opener.startTime),
-    ),
+  const clock = formatLiveElapsed((batch.endedAt ?? now) - batch.openedAt);
+  const items: Record<RightItem, string> = {
+    agents: live ? `${SEGMENT_SEPARATOR}${metadata(agents)}` : "",
+    level: live
+      ? `${RIGHT_DIVIDER}${metadata(`${LEVEL_GLYPH}${level ?? "-"}`)}`
+      : "",
+    clock: `${RIGHT_DIVIDER}${metadata(clock.padStart(CLOCK_WIDTH))}`,
+    fullHint: `${RIGHT_DIVIDER}${input.fullHint}`,
+    shortHint: `${RIGHT_DIVIDER}${input.shortHint}`,
   };
-  return renderModeRows(mode, enriched, ctx).map((row) => `${bar}${row}`);
+  for (const form of RIGHT_FORMS) {
+    const right = `${counts}${form.map((item) => items[item]).join("")}`;
+    if (available - visibleWidth(right) - 1 >= MIN_LEFT_WIDTH) return right;
+  }
+  return truncateToWidth(counts, available, ELLIPSIS);
 }
 
-function formatWidgetCounts(
-  counts: StatusCounts,
+/** Nonzero counts: high context, statuses in shared order, then pending. */
+function formatCounts(
   theme: SubagentTheme,
+  summary: BatchSummary,
+  pendingCount: number,
 ): string {
-  return formatOrderedCounts(counts, (status, count) =>
-    styleWidgetStatus(theme, status, formatStatusCount(status, count)),
-  );
+  const { counts, highContextCount } = summary;
+  return [
+    highContextCount > 0 &&
+      style(
+        theme,
+        "warning",
+        `${HIGH_CONTEXT_GLYPH}${formatTokens(highContextCount)}`,
+      ),
+    formatOrderedCounts(counts, (status, count) =>
+      styleWidgetStatus(
+        theme,
+        status,
+        `${STATUS_ICON[status]}${formatTokens(count)}`,
+      ),
+    ),
+    pendingCount > 0 &&
+      style(theme, "metadata", `${PENDING_GLYPH}${formatTokens(pendingCount)}`),
+  ]
+    .filter(Boolean)
+    .join(" ");
 }
 
-function slotIdentityPieces(
-  state: SubagentProgressState,
-  includeNickname: boolean,
-): DisplayPiece[] {
-  const full = identityPieces(state.agent, state.instanceName, state.ordinal);
-  if (
-    !includeNickname &&
-    full.at(-1)?.role === "instance" &&
-    full.at(-2)?.role === "plain"
-  ) {
-    return full.slice(0, -2);
-  }
-  return full;
-}
-
-function getHint(ctx: RenderContext, hintMode: HintMode): string {
-  if (hintMode === "full") return ctx.fullHint;
-  if (hintMode === "short") return ctx.shortHint;
-  return "";
-}
-
-function buildRightZone(ctx: RenderContext, shed: ShedState): string {
-  const clock = shed.includeClock ? ctx.clock : "";
-  const hint = getHint(ctx, shed.hintMode);
-  if (clock && hint) return `${clock}${RIGHT_DIVIDER}${hint}`;
-  return clock || hint;
-}
-
-function formatMoreLabel(theme: SubagentTheme, hidden: number): string {
-  return style(theme, "metadata", `+${hidden} more`);
-}
-
-/** Joins `leftCenter` and flush-right `right` when slack is >= 1 column. */
-function fitTwoZoneLine(
-  leftCenter: string,
-  right: string,
-  available: number,
-): string | undefined {
-  if (!right) {
-    return visibleWidth(leftCenter) <= available ? leftCenter : undefined;
-  }
-  const gap = available - visibleWidth(leftCenter) - visibleWidth(right);
-  if (gap < 1) return undefined;
-  return `${leftCenter}${" ".repeat(gap)}${right}`;
-}
-
-function fitOrTruncate(
-  candidates: readonly string[],
-  fallback: string,
-  available: number,
-): string {
-  for (const candidate of candidates) {
-    if (visibleWidth(candidate) <= available) return candidate;
-  }
-  return truncateToWidth(fallback, available, ELLIPSIS);
-}
-
-function buildRunningSuffix(
-  entry: EnrichedState,
-  shed: ShedState,
-  ctx: RenderContext,
-): string[] {
-  const parts: string[] = [];
-  if (shed.includeAction) {
-    const pieces = renderToolActionPieces(
-      entry.state.activeToolActivity,
-      ctx.available,
-    );
-    if (keepsActivityAction(pieces)) {
-      parts.push(styleRunningActivity(pieces, ctx.theme));
-    }
-  }
-  if (shed.includeDesc && entry.descendants > 0) {
-    parts.push(style(ctx.theme, "metadata", `↳${entry.descendants}`));
-  }
-  if (shed.includeCtx && entry.isHighContext) {
-    parts.push(style(ctx.theme, "warning", `${entry.ctxPct}% ctx`));
-  }
-  if (shed.includeQuiet && entry.isQuiet) {
-    parts.push(
-      style(ctx.theme, "metadata", `quiet ${formatLiveElapsed(entry.quietMs)}`),
-    );
-  }
-  return parts;
-}
-
-function renderModeRows(
-  mode: Exclude<DisplayMode, "hidden">,
-  enriched: readonly EnrichedState[],
-  ctx: RenderContext,
-): string[] {
-  if (mode === "linger") return [renderLingerRow(ctx)];
-  if (mode === "single") {
-    const runner = enriched.find((entry) => entry.state.status === "running");
-    if (!runner) return [];
-    return [renderSingleRow(runner, ctx)];
-  }
-  return renderEscalatedRows(enriched, ctx);
-}
-
-function renderLingerRow(ctx: RenderContext): string {
-  const dropped =
-    ctx.activeDropCount !== undefined
-      ? style(ctx.theme, "warning", `dropped ${ctx.activeDropCount} queued`)
-      : undefined;
-  const elapsedMs = (ctx.settledAt ?? ctx.now) - ctx.opener.startTime;
-  const doneText = style(
-    ctx.theme,
-    "metadata",
-    `done in ${formatElapsed(elapsedMs)}`,
-  );
-  const fullLeft = dropped
-    ? `${ctx.countsText}${SEGMENT_SEPARATOR}${dropped}`
-    : ctx.countsText;
-  const leftCenter = `${fullLeft}${SEGMENT_SEPARATOR}${doneText}`;
-
-  for (const hintMode of ["full", "short", "none"] as const) {
-    const fitted = fitTwoZoneLine(
-      leftCenter,
-      getHint(ctx, hintMode),
-      ctx.available,
-    );
-    if (fitted !== undefined) return fitted;
-  }
-  return fitOrTruncate(
-    [fullLeft, ctx.countsText],
-    ctx.countsText,
-    ctx.available,
-  );
-}
-
-function renderSingleRow(runner: EnrichedState, ctx: RenderContext): string {
-  for (const shed of SHED_LADDER) {
-    const identity = stylePieces(
-      ctx.theme,
-      slotIdentityPieces(runner.state, shed.includeNickname),
-    );
-    const center = [identity, ...buildRunningSuffix(runner, shed, ctx)].join(
-      " ",
-    );
-    const leftCenter = `${ctx.countsText}${SEGMENT_SEPARATOR}${center}`;
-    const right = buildRightZone(ctx, shed);
-    const fitted = fitTwoZoneLine(leftCenter, right, ctx.available);
-    if (fitted !== undefined) return fitted;
-  }
-  const identityRoom =
-    ctx.available -
-    visibleWidth(ctx.countsText) -
-    visibleWidth(SEGMENT_SEPARATOR);
-  if (identityRoom >= 1) {
-    const clipped = clipDisplayPieces(
-      slotIdentityPieces(runner.state, false),
-      identityRoom,
-    );
-    return `${ctx.countsText}${SEGMENT_SEPARATOR}${stylePieces(ctx.theme, clipped)}`;
-  }
-  return fitOrTruncate([ctx.countsText], ctx.countsText, ctx.available);
-}
-
-function errorSummary(state: SubagentProgressState): string {
-  return state.errorText || "failed";
-}
-
-function formatRowTwoSlot(
-  entry: EnrichedState,
-  shed: ShedState,
-  ctx: RenderContext,
-  summaryCap = Number.POSITIVE_INFINITY,
-): string {
-  const { state } = entry;
-  const glyph = styleWidgetStatus(
-    ctx.theme,
-    state.status,
-    STATUS_ICON[state.status],
-  );
-  const identity = stylePieces(
-    ctx.theme,
-    slotIdentityPieces(state, shed.includeNickname),
-  );
-  if (state.status === "error") {
-    const summary = clipDisplayPieces(
-      [{ role: "error", text: errorSummary(state) }],
-      summaryCap,
-    )
-      .map((piece) => piece.text)
-      .join("");
-    return `${glyph} ${identity} ${style(ctx.theme, "error", `(${summary})`)}`;
-  }
-  if (state.status === "cancelled") {
-    return `${glyph} ${identity}`;
-  }
-  return [`${glyph} ${identity}`, ...buildRunningSuffix(entry, shed, ctx)].join(
-    " ",
-  );
-}
-
-function joinRowTwoSlots(
-  shown: readonly EnrichedState[],
-  hidden: number,
-  shed: ShedState,
-  ctx: RenderContext,
-  summaryCap?: number,
-): string {
-  const parts = shown.map((entry) =>
-    formatRowTwoSlot(entry, shed, ctx, summaryCap),
-  );
-  if (hidden > 0) parts.push(formatMoreLabel(ctx.theme, hidden));
-  return parts.join(SEGMENT_SEPARATOR);
+/** First form fitting `room`, else the barest form clipped with `…`. */
+function fitLeft(forms: readonly string[], room: number): string {
+  const fitted =
+    forms.find((form) => visibleWidth(form) <= room) ?? forms.at(-1) ?? "";
+  return truncateToWidth(fitted, room, ELLIPSIS);
 }
 
 /**
- * Largest shared error-summary width that frees `overflow` columns, so short
- * summaries stay whole; `undefined` when the readable floor frees too few.
+ * `<parent> › <identity> → <action> quiet <elapsed>`, shedding the nickname,
+ * parent, quiet time, then action.
  */
-function fitSummaryCap(
-  shown: readonly EnrichedState[],
-  overflow: number,
-): number | undefined {
-  const widths = shown
-    .filter((entry) => entry.state.status === "error")
-    .map((entry) => visibleWidth(errorSummary(entry.state)));
-  for (
-    let cap = Math.max(0, ...widths) - 1;
-    cap >= MIN_ERROR_SUMMARY_WIDTH;
-    cap -= 1
-  ) {
-    const freed = widths.reduce(
-      (total, width) => total + Math.max(0, width - cap),
-      0,
-    );
-    if (freed >= overflow) return cap;
-  }
-  return undefined;
-}
-
-function fitRowTwo(
-  ordered: readonly EnrichedState[],
-  shed: ShedState,
-  ctx: RenderContext,
-): string | undefined {
-  const minShown = shed.allowDropSlots
-    ? Math.min(1, ordered.length)
-    : ordered.length;
-  for (let count = ordered.length; count >= minShown; count -= 1) {
-    const shown = ordered.slice(0, count);
-    const hidden = ordered.length - count;
-    const candidate = joinRowTwoSlots(shown, hidden, shed, ctx);
-    const overflow = visibleWidth(candidate) - ctx.available;
-    if (overflow <= 0) return candidate;
-    if (!shed.clipErrors) continue;
-    const summaryCap = fitSummaryCap(shown, overflow);
-    if (summaryCap !== undefined) {
-      return joinRowTwoSlots(shown, hidden, shed, ctx, summaryCap);
-    }
-  }
-  return undefined;
-}
-
-function formatRowTwoFallback(
-  ordered: readonly EnrichedState[],
-  ctx: RenderContext,
-): string | undefined {
-  const [first] = ordered;
-  if (!first) return undefined;
-  const firstSlot = formatRowTwoSlot(first, FINAL_SHED, ctx);
-  const hidden = ordered.length - 1;
-  const suffix =
-    hidden > 0
-      ? `${SEGMENT_SEPARATOR}${formatMoreLabel(ctx.theme, hidden)}`
-      : "";
-  const suffixWidth = visibleWidth(suffix);
-  return hidden > 0 && ctx.available > suffixWidth + 1
-    ? `${truncateToWidth(firstSlot, ctx.available - suffixWidth, ELLIPSIS)}${suffix}`
-    : truncateToWidth(`${firstSlot}${suffix}`, ctx.available, ELLIPSIS);
-}
-
-function renderEscalatedRows(
-  enriched: readonly EnrichedState[],
-  ctx: RenderContext,
+function runningForms(
+  theme: SubagentTheme,
+  focus: SubagentProgressState,
+  activity: ActivityDisplay,
+  now: number,
 ): string[] {
-  const left =
-    ctx.queuedCount > 0
-      ? `${ctx.countsText}${SEGMENT_SEPARATOR}${style(ctx.theme, "metadata", `q:${ctx.queuedCount}`)}`
-      : ctx.countsText;
-  const ordered = orderRowTwoEntries(enriched);
+  const { delegate } = activity;
+  const current = delegate ?? focus;
+  const identity = identityPieces(
+    current.agent,
+    current.instanceName,
+    current.ordinal,
+  );
+  const nicknameStart = current.instanceName ? -2 : identity.length;
+  const agent = stylePieces(theme, identity.slice(0, nicknameStart));
+  const nickname = stylePieces(theme, identity.slice(nicknameStart));
+  const parent = delegate
+    ? `${style(theme, "mark", `${delegate.parentAgent ?? focus.agent} ${ACTIVITY_MARK}`)} `
+    : "";
+  const action = ` ${styleRunningActivity([actionPiece(activity)], theme)}`;
+  const quietMs = quietElapsed(focus, now);
+  const quiet =
+    quietMs === undefined
+      ? ""
+      : ` ${style(theme, "metadata", `quiet ${formatLiveElapsed(quietMs)}`)}`;
+  return [
+    `${parent}${agent}${nickname}${action}${quiet}`,
+    `${parent}${agent}${action}${quiet}`,
+    `${agent}${action}${quiet}`,
+    `${agent}${action}`,
+    agent,
+  ];
+}
 
-  // Each row sheds alone: a crowded Row 2 never costs Row 1 its clock or hint.
-  const row1 =
-    firstFit((shed) =>
-      fitTwoZoneLine(left, buildRightZone(ctx, shed), ctx.available),
-    ) ?? fitOrTruncate([left, ctx.countsText], ctx.countsText, ctx.available);
-  const row2 =
-    firstFit((shed) => fitRowTwo(ordered, shed, ctx)) ??
-    formatRowTwoFallback(ordered, ctx);
-  return row2 === undefined ? [row1] : [row1, row2];
+/**
+ * Left forms without a running root: `starting` while work waits or launches,
+ * else the outcome, shed before this batch's drop notice.
+ */
+function idleForms({ theme, batch, summary }: RadarRowInput): string[] {
+  if (batch.endedAt === undefined)
+    return [style(theme, "metadata", "starting")];
+  const outcomes = outcomeForms(theme, summary);
+  if (batch.droppedCount === 0) return outcomes;
+  const dropped = style(
+    theme,
+    "warning",
+    `dropped ${batch.droppedCount} queued`,
+  );
+  return [
+    ...outcomes.map((outcome) => `${outcome}${SEGMENT_SEPARATOR}${dropped}`),
+    dropped,
+  ];
+}
+
+/** Batch outcome; a failure shortens its reason, then drops it. */
+function outcomeForms(theme: SubagentTheme, summary: BatchSummary): string[] {
+  const { counts, firstFailure } = summary;
+  if (!firstFailure) {
+    return counts.cancelled > 0
+      ? [style(theme, "widgetCancelled", "cancelled")]
+      : [style(theme, "metadata", "done")];
+  }
+  const { agent, instanceName, ordinal, errorText } = firstFailure;
+  const identity = identityPieces(agent, instanceName, ordinal);
+  const failed = `${style(theme, "error", "failed:")} ${stylePieces(theme, identity)}`;
+  if (!errorText) return [failed];
+  const shortReason = clipDisplayPieces(
+    [{ role: "error", text: errorText }],
+    SHORT_REASON_WIDTH,
+  )
+    .map((piece) => piece.text)
+    .join("");
+  return [
+    ...[errorText, shortReason].map(
+      (reason) => `${failed} ${style(theme, "error", `(${reason})`)}`,
+    ),
+    failed,
+  ];
 }

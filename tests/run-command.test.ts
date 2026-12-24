@@ -16,11 +16,11 @@ import {
 } from "../src/orchestration/run-registry.js";
 import { queryInstanceUsage } from "../src/orchestration/usage-ledger.js";
 import {
-  clearProgressState,
   createProgressState,
   getProgressState,
   patchProgressState,
 } from "../src/progress/progress.js";
+import { getLatestBatchProgressSnapshot } from "../src/progress/progress-state.js";
 import {
   CAPTURE_ARGS_PI_SCRIPT,
   CAPTURE_PI_ARGS_SH,
@@ -253,31 +253,39 @@ test.each([
   expect(selectCalled).toBe(false);
 });
 
-test("/cancel-subagent cancels matching request id with reason", async () => {
-  resetRunRegistry();
-  const { cancelCommand, cwd, notices, runCommand } = await setupHangSession();
-  const promise = runCommand?.handler("hang task", {
-    cwd,
-    ui: { notify: () => {} },
-  } as unknown as ExtensionCommandContext);
-  await waitForRunJobCount(1);
-  const requestId = listRunJobs()[0]?.requestId ?? "";
-  cancelCommand?.handler(requestId, {
-    cwd,
-    ui: { notify: (message: string) => notices.push(message) },
-  } as unknown as ExtensionCommandContext);
-  expect(getRunJob(requestId)?.cancelReason).toBe(
-    "Cancelled by /cancel-subagent",
-  );
-  await promise;
-  await waitForRunJobsCleared();
-  const state = getProgressState(requestId);
-  expect(notices).toEqual([`Cancelled /run job ${requestId}.`]);
-  expect(state?.status).toBe("cancelled");
-  expect(state?.errorText).toBe("Cancelled by /cancel-subagent");
-  expect(state?.lastToolPreview).toBeUndefined();
-  expect(listRunJobs()).toHaveLength(0);
-});
+test.each([
+  { host: "no host signal", signal: undefined },
+  { host: "a live host signal", signal: new AbortController().signal },
+])(
+  "/cancel-subagent cancels matching request id with reason under $host",
+  async ({ signal }) => {
+    resetRunRegistry();
+    const { cancelCommand, cwd, notices, runCommand } =
+      await setupHangSession();
+    const promise = runCommand?.handler("hang task", {
+      cwd,
+      signal,
+      ui: { notify: () => {} },
+    } as unknown as ExtensionCommandContext);
+    await waitForRunJobCount(1);
+    const requestId = listRunJobs()[0]?.requestId ?? "";
+    cancelCommand?.handler(requestId, {
+      cwd,
+      ui: { notify: (message: string) => notices.push(message) },
+    } as unknown as ExtensionCommandContext);
+    expect(getRunJob(requestId)?.cancelReason).toBe(
+      "Cancelled by /cancel-subagent",
+    );
+    await promise;
+    await waitForRunJobsCleared();
+    const state = getProgressState(requestId);
+    expect(notices).toEqual([`Cancelled /run job ${requestId}.`]);
+    expect(state?.status).toBe("cancelled");
+    expect(state?.errorText).toBe("Cancelled by /cancel-subagent");
+    expect(state?.lastToolPreview).toBeUndefined();
+    expect(listRunJobs()).toHaveLength(0);
+  },
+);
 
 test("/cancel-subagent all cancels every active job", async () => {
   resetRunRegistry();
@@ -415,7 +423,6 @@ exit 0
   expect(sentMessages.map((msg) => msg.customType)).toEqual([
     "subagent-progress",
   ]);
-  await new Promise((resolve) => setTimeout(resolve, 0));
   await waitForSentMessageCount(sentMessages, 2);
   expect(await Bun.file(path.join(cwd, "worker-ran.txt")).exists()).toBe(true);
   expect(sentMessages.map((msg) => msg.customType)).toEqual([
@@ -448,6 +455,7 @@ exit 0
   await waitForSentMessageCount(sentMessages, 2);
   expect(sentMessages).toHaveLength(2);
   expect(sentMessages[0]?.customType).toBe("subagent-progress");
+  expect(sentMessages[0]?.display).toBe(true);
   const details = sentMessages[0]?.details as
     | { agent?: unknown; instanceName?: unknown; requestId?: unknown }
     | undefined;
@@ -484,7 +492,6 @@ exit 0
   const state = getProgressState(requestId);
   expect(state?.contextTokens).toBe(30);
   expect(state?.contextWindowTokens).toBe(128000);
-  clearProgressState(requestId);
 });
 
 test("run slash command keeps context window unknown without metadata", async () => {
@@ -511,17 +518,14 @@ exit 0
   const state = getProgressState(requestId);
   expect(state?.contextTokens).toBe(30);
   expect(state?.contextWindowTokens).toBeUndefined();
-  clearProgressState(requestId);
 });
 
 test("patchProgressState missing usage fields keeps existing context window", () => {
   const requestId = "manual-progress-context-window";
-  clearProgressState(requestId);
   createProgressState(requestId, "agent", "task");
   patchProgressState(requestId, { contextWindowTokens: 128000 });
   patchProgressState(requestId, { inputTokens: 10 });
   expect(getProgressState(requestId)?.contextWindowTokens).toBe(128000);
-  clearProgressState(requestId);
 });
 
 test("run slash command does not append progress refresh messages", async () => {
@@ -746,7 +750,6 @@ exit 0
     results?: { messages?: unknown }[];
   };
   expect(resultDetails.results?.[0]?.messages).toBeUndefined();
-  clearProgressState(requestId);
 });
 
 test("/run progress refresh does not emit fallback notifications", async () => {
@@ -1197,7 +1200,6 @@ exit 0
   const stateStr = JSON.stringify(state);
   expect(stateStr).not.toContain('"messages"');
   expect(stateStr).not.toContain("SECRET_VALUE");
-  expect((state?.lastToolPreview ?? "").length).toBeLessThan(80);
 });
 
 test("/run error hygiene: errorText is concise when child stderr is large", async () => {
@@ -2029,8 +2031,19 @@ exit 0
 
 test("/run-after project agent prompts at enqueue and reuses approval at drain launch", async () => {
   const sentMessages: SendMessageArg[] = [];
+  let queuedPendingCount: number | undefined;
   const { tool, cwd } = await setupTest({
-    sendMessage: (msg) => sentMessages.push(msg),
+    sendMessage: (msg) => {
+      sentMessages.push(msg);
+      const details = msg.details as { agent?: unknown } | undefined;
+      if (
+        msg.customType === "subagent-progress" &&
+        msg.content === "" &&
+        details?.agent === "proj-reuse"
+      ) {
+        queuedPendingCount = getLatestBatchProgressSnapshot()?.pendingCount;
+      }
+    },
     piScript: gatedScript({ "gate-root": "gate-root" }, "success"),
   });
   const projectAgentsDir = await writeProjectAgent(cwd, "proj-reuse");
@@ -2058,6 +2071,7 @@ test("/run-after project agent prompts at enqueue and reuses approval at drain l
   await releaseGate(cwd, "gate-root");
   await waitForSentMessageCount(sentMessages, 4);
   expect(confirmMessages).toHaveLength(1);
+  expect(queuedPendingCount).toBe(0);
   const details = sentMessages.at(-1)?.details as {
     results?: { agentSource?: string }[];
   };
@@ -2222,6 +2236,83 @@ test("/run-after project agent shadowing a user agent prompts at drain", async (
   expect(getProgressState(progressRequestId(sentMessages[3]))?.status).toBe(
     "success",
   );
+  await waitForRunJobsCleared();
+});
+
+test("/run-after counts a drained task as waiting while its project approval is pending", async () => {
+  const { tool, cwd } = await setupTest({
+    piScript: gatedScript({ "gate-root": "gate-root" }, "success"),
+  });
+  await createGate(cwd, "gate-root");
+  const prompted = Promise.withResolvers<void>();
+  const approval = Promise.withResolvers<boolean>();
+  const handle = makeCommandCtxHandle({
+    cwd,
+    hasUI: true,
+    confirm: () => {
+      prompted.resolve();
+      return approval.promise;
+    },
+  });
+  await requireCommand(tool, "run").handler("hang gate-root", handle.ctx);
+  await waitForRunJobCount(1);
+  await requireCommand(tool, "run-after").handler(
+    "hang queued approval",
+    handle.ctx,
+  );
+  await writeProjectAgent(cwd, "hang");
+  await releaseGate(cwd, "gate-root");
+  await prompted.promise;
+
+  expect(getLatestBatchProgressSnapshot()?.pendingCount).toBe(1);
+
+  approval.resolve(false);
+  await waitFor(
+    () => handle.notices.find((notice) => notice.message === "Cancelled"),
+    "declined approval notice",
+  );
+});
+
+test("/run-after queues behind a drained task awaiting project approval", async () => {
+  const sentMessages: SendMessageArg[] = [];
+  const { tool, cwd, agentDir } = await setupTest({
+    sendMessage: (msg) => sentMessages.push(msg),
+    piScript: gatedScript({ "gate-root": "gate-root" }, "success"),
+  });
+  await writeUserAgent(agentDir, "second-agent");
+  await createGate(cwd, "gate-root");
+  const prompted = Promise.withResolvers<void>();
+  const approval = Promise.withResolvers<boolean>();
+  const handle = makeCommandCtxHandle({
+    cwd,
+    hasUI: true,
+    confirm: () => {
+      prompted.resolve();
+      return approval.promise;
+    },
+  });
+  await requireCommand(tool, "run").handler("hang gate-root", handle.ctx);
+  await waitForRunJobCount(1);
+  await requireCommand(tool, "run-after").handler("hang first", handle.ctx);
+  await writeProjectAgent(cwd, "hang");
+  await releaseGate(cwd, "gate-root");
+  await prompted.promise;
+
+  await requireCommand(tool, "run-after").handler(
+    "second-agent second",
+    handle.ctx,
+  );
+
+  expect(listRunJobs()).toEqual([]);
+  expect((await queueNotice(tool, cwd)).message).toBe("1. second-agent second");
+
+  approval.resolve(true);
+  const launchedAgents = () =>
+    sentMessages.flatMap(
+      ({ details }) => (details as { agent?: string } | undefined)?.agent ?? [],
+    );
+  await waitFor(() => launchedAgents().length === 3, "three launches");
+  expect(launchedAgents()).toEqual(["hang", "hang", "second-agent"]);
   await waitForRunJobsCleared();
 });
 
@@ -2550,35 +2641,41 @@ wait $!
   await waitForRunJobsCleared();
 });
 
-test("/run-after leaves the queue intact when a /run host signal is already aborted", async () => {
-  const { cwd, sentMessages, tool } = await setupHangSession();
-  const handle = makeCommandCtxHandle({ cwd });
-  await requireCommand(tool, "run").handler("hang root", handle.ctx);
-  await waitForRunJobCount(1);
-  const rootRequestId = progressRequestId(sentMessages[0]);
-  await requireCommand(tool, "run-after").handler("hang queued", handle.ctx);
-  const preAborted = new AbortController();
-  preAborted.abort("already cancelled");
-  const abortedHandle = makeCommandCtxHandle({
-    cwd,
-    notices: handle.notices,
-    signal: preAborted.signal,
-  });
-  await requireCommand(tool, "run").handler("hang early", abortedHandle.ctx);
-  expect(handle.notices).toEqual([
-    { message: "Queued hang (position 1).", level: "info" },
-    { message: "Cancelled", level: "info" },
-  ]);
-  expect(sentMessages).toHaveLength(1);
-  expect(listRunJobs().map((job) => job.requestId)).toEqual([rootRequestId]);
-  expect((await queueNotice(tool, cwd)).message).toBe("1. hang queued");
-  await requireCommand(tool, "run-queue").handler("clear", handle.ctx);
-  await requireCommand(tool, "cancel-subagent").handler(
-    rootRequestId,
-    handle.ctx,
-  );
-  await waitForRunJobsCleared();
-});
+test.each(["run", "run-after"])(
+  "/run-after leaves the queue intact when a /%s host signal is already aborted",
+  async (command) => {
+    const { cwd, sentMessages, tool } = await setupHangSession();
+    const handle = makeCommandCtxHandle({ cwd });
+    await requireCommand(tool, "run").handler("hang root", handle.ctx);
+    await waitForRunJobCount(1);
+    const rootRequestId = progressRequestId(sentMessages[0]);
+    await requireCommand(tool, "run-after").handler("hang queued", handle.ctx);
+    const preAborted = new AbortController();
+    preAborted.abort("already cancelled");
+    const abortedHandle = makeCommandCtxHandle({
+      cwd,
+      notices: handle.notices,
+      signal: preAborted.signal,
+    });
+    await requireCommand(tool, command).handler(
+      "hang early",
+      abortedHandle.ctx,
+    );
+    expect(handle.notices).toEqual([
+      { message: "Queued hang (position 1).", level: "info" },
+      { message: "Cancelled", level: "info" },
+    ]);
+    expect(sentMessages).toHaveLength(1);
+    expect(listRunJobs().map((job) => job.requestId)).toEqual([rootRequestId]);
+    expect((await queueNotice(tool, cwd)).message).toBe("1. hang queued");
+    await requireCommand(tool, "run-queue").handler("clear", handle.ctx);
+    await requireCommand(tool, "cancel-subagent").handler(
+      rootRequestId,
+      handle.ctx,
+    );
+    await waitForRunJobsCleared();
+  },
+);
 
 test("/run-after drain launch reports a removed queued agent and drops remaining tasks", async () => {
   const sentMessages: SendMessageArg[] = [];

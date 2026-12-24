@@ -21,6 +21,7 @@ import { renderProgressBox } from "../progress/progress.js";
 import { SEGMENT_SEPARATOR } from "../progress/progress-format.js";
 import {
   getLatestBatchProgressStates,
+  getSettledAt,
   type SubagentProgressState,
 } from "../progress/progress-state.js";
 import { formatBatchCounts } from "./jobs-counts.js";
@@ -117,7 +118,7 @@ class JobsInspector implements Component {
     states: readonly SubagentProgressState[],
     width: number,
   ): readonly string[] {
-    return states.flatMap((state) =>
+    return orderCards(states).flatMap((state) =>
       renderProgressBox(state, { expanded: true }, this.theme, width).render(
         width,
       ),
@@ -139,6 +140,20 @@ class JobsInspector implements Component {
       this.visibleContentRows(),
     );
   }
+}
+
+/**
+ * Puts live work first: running roots keep their ascending start order, then
+ * settled roots follow, latest settlement first.
+ */
+function orderCards(
+  states: readonly SubagentProgressState[],
+): readonly SubagentProgressState[] {
+  const running = states.filter((state) => state.status === "running");
+  const settled = states
+    .filter((state) => state.status !== "running")
+    .sort((a, b) => getSettledAt(b) - getSettledAt(a));
+  return [...running, ...settled];
 }
 
 function clampOffset(

@@ -8,7 +8,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { normalizeSummaryValue } from "../output/normalize.js";
-import type { ToolActivity } from "../shared/types.js";
+import { SUBAGENT_TOOL_NAME, type ToolActivity } from "../shared/types.js";
 import {
   clipDisplayPieces,
   type DisplayPiece,
@@ -19,6 +19,7 @@ import {
   tailClip,
 } from "./display-pieces.js";
 import {
+  FLATTENED_TOOL_NAME,
   identityPieces,
   REDACTED_PLACEHOLDER,
   SENSITIVE_PATTERN,
@@ -26,19 +27,29 @@ import {
 
 const HIDDEN_TEXT = "(hidden)";
 const THINKING_TEXT = "thinking";
-const ACTIVITY_MARK = "›";
+const DELEGATION_SUMMARY_PATTERN = new RegExp(
+  `^${SUBAGENT_TOOL_NAME}:\\s*(\\S+)`,
+);
+/** Separates an agent from the delegate or action it leads to. */
+export const ACTIVITY_MARK = "›";
 
-/** Innermost named delegate; `depth` counts hops from the root's tool. */
+/**
+ * Innermost named delegate. `depth` counts every hop from the root's tool;
+ * `level` counts only named agents, the root holding level 1. A delegate the
+ * root launched has no `parentAgent`.
+ */
 interface Delegate {
   agent: string;
   instanceName?: string | undefined;
   ordinal?: number | undefined;
   depth: number;
+  level: number;
+  parentAgent?: string | undefined;
 }
 
-type ActivityDisplay =
-  | { kind: "hidden" }
-  | { kind: "thinking"; delegate?: Delegate | undefined }
+/** A chain's action and current agent; no delegate means the root itself. */
+export type ActivityDisplay =
+  | { kind: "hidden" | "thinking"; delegate?: Delegate | undefined }
   | {
       kind: "tool";
       delegate?: Delegate | undefined;
@@ -136,28 +147,13 @@ function leadPieces(delegate: Delegate | undefined): DisplayPiece[] {
   ];
 }
 
-type VisibleActivity = Exclude<ActivityDisplay, { kind: "hidden" }>;
-
-function actionPiece(described: VisibleActivity): DisplayPiece {
-  return described.kind === "thinking"
-    ? { role: "inferred", text: THINKING_TEXT }
-    : { role: "tool", text: described.tool };
-}
-
-/** Shared width guard, redaction check, and clipping for activity projections. */
-function projectActivityPieces(
-  activity: ToolActivity | undefined,
-  maxChars: number,
-  build: (described: VisibleActivity) => DisplayPiece[],
-): DisplayPiece[] {
-  if (maxChars <= 0) return [];
-  const described = describeActivity(activity);
-  if (described.kind === "hidden")
-    return clipDisplayPieces(
-      [{ role: "inferred", text: HIDDEN_TEXT }],
-      maxChars,
-    );
-  return clipDisplayPieces(build(described), maxChars);
+/** The action alone: `<tool>`, `thinking`, or `(hidden)`, without its target. */
+export function actionPiece(described: ActivityDisplay): DisplayPiece {
+  if (described.kind === "tool") return { role: "tool", text: described.tool };
+  return {
+    role: "inferred",
+    text: described.kind === "hidden" ? HIDDEN_TEXT : THINKING_TEXT,
+  };
 }
 
 /**
@@ -173,73 +169,53 @@ export function renderToolActivityPieces(
   maxChars: number,
   anchors: PathAnchors = PROCESS_PATH_ANCHORS,
 ): DisplayPiece[] {
-  return projectActivityPieces(activity, maxChars, (described) => {
-    const prefix = [...leadPieces(described.delegate), actionPiece(described)];
-    return described.kind === "tool"
+  const described = describeActivity(activity);
+  const action = actionPiece(described);
+  if (described.kind === "hidden") return clipDisplayPieces([action], maxChars);
+  const prefix = [...leadPieces(described.delegate), action];
+  return clipDisplayPieces(
+    described.kind === "tool"
       ? fitTarget(prefix, described.target, maxChars, anchors)
-      : prefix;
-  });
-}
-
-/**
- * Projects a ToolActivity chain into its abridged leaf action within a
- * visible-width budget: `<tool>`, `thinking`, or `(hidden)`. Omits delegate
- * leads, arguments, targets, and path shortening; stored text stays untouched.
- */
-export function renderToolActionPieces(
-  activity: ToolActivity | undefined,
-  maxChars: number,
-): DisplayPiece[] {
-  return projectActivityPieces(activity, maxChars, (described) => [
-    actionPiece(described),
-  ]);
-}
-
-/**
- * Whether `renderToolActivityPieces` output still ends in its whole action:
- * the tool, `thinking`, or `(hidden)`, plus any shortened target. Only the
- * final overflow stage, cutting the whole line, ends a non-target piece with
- * an ellipsis; the action fragment it leaves names nothing.
- */
-export function keepsActivityAction(pieces: readonly DisplayPiece[]): boolean {
-  const last = pieces.at(-1);
-  if (last === undefined) return false;
-  return last.role === "target" || !last.text.endsWith(ELLIPSIS);
+      : prefix,
+    maxChars,
+  );
 }
 
 function parseSubagentAgentName(inputSummary?: string): string | undefined {
-  const match = inputSummary?.match(/^subagent:\s*(\S+)/);
+  const match = inputSummary?.match(DELEGATION_SUMMARY_PATTERN);
   return match?.[1];
-}
-
-function toolWithTarget(
-  tool: string,
-  target: string,
-): { tool: string; target?: string | undefined } {
-  return target.trim() ? { tool, target } : { tool };
 }
 
 /**
  * Leaf tool and target, split at the summary's first `": "`. Flattened
- * hops (`tool`) carry pre-joined text whose head names the tool; a parent
+ * hops carry pre-joined text whose head names the tool; a parent
  * stripped of its child keeps the child's summary, so only the remainder
  * counts as target. Unnamed delegations render as the bare tool.
  */
 function parseLeafAction({ toolName, inputSummary }: ToolActivity): {
   tool: string;
-  target?: string | undefined;
+  target?: string;
 } {
-  if (toolName === "subagent" || !inputSummary || inputSummary === toolName)
+  if (
+    toolName === SUBAGENT_TOOL_NAME ||
+    !inputSummary ||
+    inputSummary === toolName
+  )
     return { tool: toolName };
   const index = inputSummary.indexOf(": ");
-  const remainder = index === -1 ? inputSummary : inputSummary.slice(index + 2);
-  if (toolName !== "tool") return toolWithTarget(toolName, remainder);
+  const target = index === -1 ? inputSummary : inputSummary.slice(index + 2);
+  if (toolName !== FLATTENED_TOOL_NAME) return { tool: toolName, target };
   if (index <= 0) return { tool: inputSummary };
-  return toolWithTarget(inputSummary.slice(0, index), remainder);
+  return { tool: inputSummary.slice(0, index), target };
 }
 
-/** Reduces a chain to its innermost named delegate and leaf action. */
-function describeActivity(activity: ToolActivity | undefined): ActivityDisplay {
+/**
+ * Reduces a chain to its innermost named delegate and leaf action. Unnamed
+ * `subagent` hops count as tools, so they never advance the level.
+ */
+export function describeActivity(
+  activity: ToolActivity | undefined,
+): ActivityDisplay {
   if (!activity) return { kind: "thinking" };
   let leaf = activity;
   let leafDepth = 0;
@@ -252,7 +228,7 @@ function describeActivity(activity: ToolActivity | undefined): ActivityDisplay {
     leaf = node;
     leafDepth = depth;
     const agent =
-      node.toolName === "subagent"
+      node.toolName === SUBAGENT_TOOL_NAME
         ? parseSubagentAgentName(node.inputSummary)
         : undefined;
     if (agent)
@@ -261,26 +237,24 @@ function describeActivity(activity: ToolActivity | undefined): ActivityDisplay {
         instanceName: node.instanceName,
         ordinal: node.ordinal,
         depth,
+        level: (delegate?.level ?? 1) + 1,
+        parentAgent: delegate?.agent,
       };
   }
   const raw = leaf.inputSummary ?? leaf.toolName;
-  if (raw === REDACTED_PLACEHOLDER) return { kind: "hidden" };
   if (
-    leaf.toolName === "tool" &&
-    !raw.includes(": ") &&
-    SENSITIVE_PATTERN.test(raw)
+    raw === REDACTED_PLACEHOLDER ||
+    (leaf.toolName === FLATTENED_TOOL_NAME &&
+      !raw.includes(": ") &&
+      SENSITIVE_PATTERN.test(raw))
   )
-    return { kind: "hidden" };
+    return { kind: "hidden", delegate };
   if (delegate?.depth === leafDepth) return { kind: "thinking", delegate };
-  const action = parseLeafAction(leaf);
-  const target =
-    action.target === undefined
-      ? undefined
-      : normalizeSummaryValue(action.target) || undefined;
+  const { tool, target = "" } = parseLeafAction(leaf);
   return {
     kind: "tool",
     delegate,
-    tool: normalizeSummaryValue(action.tool) || leaf.toolName,
-    target,
+    tool: normalizeSummaryValue(tool) || leaf.toolName,
+    target: normalizeSummaryValue(target) || undefined,
   };
 }

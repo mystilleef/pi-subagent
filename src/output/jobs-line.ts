@@ -1,12 +1,10 @@
 /**
- * Peripheral Batch Radar widget mounted above the editor.
+ * One-row jobs widget mounted above the editor.
  *
- * Renders zero rows while hidden: width <= 2, no latest batch, active batch
- * under 5 s since opening, or settled batch outside its 15 s linger window
- * (linger applies only to batches lasting >= 5 s). Otherwise renders one or
- * two unboxed rows with a 1-cell severity left bar, pinned counts/queue zone,
- * flexible center zone, and flush-right elapsed/hint zone. Owns a 1 s repaint
- * timer while visible and opens the inspector on a fullscreen primary click.
+ * Renders nothing at width <= 2, without a batch, or outside the batch's
+ * visibility window; otherwise exactly one row over the latest batch. Owns a
+ * 1 s repaint timer while visible and opens the inspector on a fullscreen
+ * primary click.
  */
 
 import {
@@ -20,17 +18,12 @@ import type {
   TuiMouseEvent,
   TuiMouseEventResult,
 } from "@earendil-works/pi-tui";
-import {
-  getLastDroppedQueue,
-  listQueuedTasks,
-} from "../orchestration/run-queue.js";
 import { queryInstanceUsage } from "../orchestration/usage-ledger.js";
-import { getLatestBatchProgressStates } from "../progress/progress-state.js";
-import { computeSubtreeRollup } from "../shared/usage-accounting.js";
-import { countBatchStatuses } from "./jobs-counts.js";
+import { getLatestBatchProgressSnapshot } from "../progress/progress-state.js";
+import { errorMessageOf } from "../shared/errors.js";
 import { openJobsInspector } from "./jobs-inspector.js";
-import { BAR_PREFIX_WIDTH, renderRadarRows } from "./jobs-radar.js";
-import { computeSettledAt, selectDisplayMode } from "./jobs-radar-policy.js";
+import { BAR_PREFIX_WIDTH, renderRadarRow } from "./jobs-radar.js";
+import { isBatchVisible, summarizeBatch } from "./jobs-radar-policy.js";
 import { type SubagentTheme, style } from "./semantic-style.js";
 
 const JOBS_WIDGET_KEY = "subagent-jobs";
@@ -48,9 +41,12 @@ export function installJobsLine(ctx: ExtensionContext, userKey?: KeyId): void {
   });
 }
 
-function descendantCount(requestId: string): number {
-  const usage = queryInstanceUsage(requestId)?.instance;
-  return usage ? Math.max(0, computeSubtreeRollup(usage).instances - 1) : 0;
+/** Running descendants of a root, including those folded into omitted totals. */
+function countRunningDescendants(requestId: string): number {
+  const usage = queryInstanceUsage(requestId);
+  if (!usage) return 0;
+  const self = usage.instance.status === "running" ? 1 : 0;
+  return usage.rollup.statuses.running - self;
 }
 
 class JobsLine implements Component {
@@ -80,52 +76,25 @@ class JobsLine implements Component {
 
   render(width: number): readonly string[] {
     const available = width - BAR_PREFIX_WIDTH;
-    if (available <= 0) {
-      this.stopTimer();
-      return [];
-    }
-    const states = getLatestBatchProgressStates();
-    // The batch opener sorts first: stored states persist until a store reset.
-    const [opener] = states;
-    if (!opener) {
-      this.stopTimer();
-      return [];
-    }
+    const batch = available > 0 ? getLatestBatchProgressSnapshot() : undefined;
     const now = Date.now();
-    const counts = countBatchStatuses(states);
-    const queuedCount = listQueuedTasks().length;
-    const settledAt = computeSettledAt(states, counts);
-    const mode = selectDisplayMode(opener, counts, queuedCount, settledAt, now);
-    if (mode === "hidden") {
+    if (batch === undefined || !isBatchVisible(batch, now)) {
       this.stopTimer();
       return [];
     }
-    const lastDropped = getLastDroppedQueue();
-    const activeDropCount =
-      lastDropped !== undefined && lastDropped.droppedAt >= opener.startTime
-        ? lastDropped.count
-        : undefined;
-    const rows = renderRadarRows({
+    const row = renderRadarRow({
       theme: this.theme,
       available,
-      opener,
-      states,
-      counts,
-      queuedCount,
-      activeDropCount,
       now,
-      settledAt,
-      mode,
+      batch,
+      summary: summarizeBatch(batch.states, countRunningDescendants),
       fullHint: this.userKey
         ? rawKeyHint(this.userKey, "jobs")
         : style(this.theme, "hint", "/jobs live"),
-      shortHint: this.userKey
-        ? style(this.theme, "hint", this.userKey)
-        : style(this.theme, "hint", "/jobs"),
-      descendantCount,
+      shortHint: style(this.theme, "hint", this.userKey ?? "/jobs"),
     });
     this.startTimer();
-    return rows;
+    return [row];
   }
 
   handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
@@ -136,8 +105,10 @@ class JobsLine implements Component {
     // pi reports command and shortcut failures itself; a click has no host
     // caller, so an unreported rejection would end the process.
     openJobsInspector(this.ctx, this.userKey).catch((error: unknown) => {
-      const message = error instanceof Error ? error.message : String(error);
-      this.ctx.ui.notify(`Jobs inspector error: ${message}`, "error");
+      this.ctx.ui.notify(
+        `Jobs inspector error: ${errorMessageOf(error)}`,
+        "error",
+      );
     });
     return { handled: true };
   }
@@ -152,7 +123,6 @@ class JobsLine implements Component {
   }
 
   private stopTimer(): void {
-    if (this.tickTimer === undefined) return;
     clearInterval(this.tickTimer);
     this.tickTimer = undefined;
   }

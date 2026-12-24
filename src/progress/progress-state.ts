@@ -1,19 +1,16 @@
 import type { ThemeColor } from "@earendil-works/pi-coding-agent";
 import {
+  getRunQueueSnapshot,
+  type RunQueueSnapshot,
+} from "../orchestration/run-queue.js";
+import {
   isStatusOnlyFailure,
   isStatusOnlySuccess,
-  makeToolPreview,
-  normalizeAndTruncate,
   normalizeSummaryValue,
   normalizeTerminalSentence,
 } from "../output/normalize.js";
 import { summarizeFeedbackUiFinalOutput } from "../output/summary.js";
-import type {
-  SingleResult,
-  SubagentDetails,
-  ToolActivity,
-} from "../shared/types.js";
-import { isPlainRecord } from "../shared/usage-validation.js";
+import type { ToolActivity } from "../shared/types.js";
 
 export type ThemeBg = "toolPendingBg" | "toolSuccessBg" | "toolErrorBg";
 
@@ -70,13 +67,29 @@ export interface SubagentProgressState {
   errorText?: string | undefined;
 }
 
+export interface LatestBatchProgressSnapshot {
+  readonly states: SubagentProgressState[];
+  readonly openedAt: number;
+  readonly endedAt: number | undefined;
+  readonly pendingCount: number;
+  readonly droppedCount: number;
+}
+
+interface LatestBatch {
+  openedAt: number;
+  /** Explicit, so equal timestamps cannot pull roots from an earlier batch. */
+  requestIds: Set<string>;
+  /** Queue totals at the opening; only later changes belong to this batch. */
+  queueAtOpen: RunQueueSnapshot;
+}
+
 const store = new Map<string, SubagentProgressState>();
 
 /** Request IDs whose terminal result message has actually posted. */
 const postedResultIds = new Set<string>();
 
-/** Start time of the latest batch opening; unset before the first launch. */
-let latestBatchOpening: number | undefined;
+/** The latest continuous busy stretch. */
+let latestBatch: LatestBatch | undefined;
 
 /** Record that the terminal result message for a request has posted. */
 export function markProgressResultPosted(requestId: string): void {
@@ -88,6 +101,15 @@ export function hasProgressResultPosted(requestId: string): boolean {
   return postedResultIds.has(requestId);
 }
 
+/** Whether any root runs or any queued task waits or launches. */
+function isBusy(queue: RunQueueSnapshot): boolean {
+  return (
+    queue.pendingCount > 0 ||
+    queue.launchInFlight ||
+    [...store.values()].some((state) => state.status === "running")
+  );
+}
+
 export function createProgressState(
   requestId: string,
   agent: string,
@@ -96,9 +118,15 @@ export function createProgressState(
   ordinal?: number,
 ): void {
   const startTime = Date.now();
-  if (![...store.values()].some((state) => state.status === "running")) {
-    latestBatchOpening = startTime;
+  const queue = getRunQueueSnapshot();
+  if (!isBusy(queue)) {
+    latestBatch = {
+      openedAt: startTime,
+      requestIds: new Set(),
+      queueAtOpen: queue,
+    };
   }
+  latestBatch?.requestIds.add(requestId);
   store.set(requestId, {
     requestId,
     agent,
@@ -121,17 +149,42 @@ export function getAllProgressStates(): SubagentProgressState[] {
   return [...store.values()].sort((a, b) => b.startTime - a.startTime);
 }
 
-/**
- * Return latest-batch states in ascending `startTime` order: every stored
- * state whose `startTime` falls at or after the batch opening. Empty before
- * the first batch opens.
- */
+/** Return latest-batch states in ascending `startTime` order. */
 export function getLatestBatchProgressStates(): SubagentProgressState[] {
-  if (latestBatchOpening === undefined) return [];
-  const opening = latestBatchOpening;
-  return [...store.values()]
-    .filter((state) => state.startTime >= opening)
-    .sort((a, b) => a.startTime - b.startTime);
+  const states = getLatestBatchProgressSnapshot()?.states ?? [];
+  return states.sort((a, b) => a.startTime - b.startTime);
+}
+
+/** Settlement timestamp of a root no longer running. */
+export function getSettledAt(state: SubagentProgressState): number {
+  return state.startTime + (state.durationMs ?? 0);
+}
+
+/** Latest batch with its queue activity; `endedAt` stays unset while busy. */
+export function getLatestBatchProgressSnapshot():
+  | LatestBatchProgressSnapshot
+  | undefined {
+  if (latestBatch === undefined) return undefined;
+  const { openedAt, requestIds, queueAtOpen } = latestBatch;
+  const queue = getRunQueueSnapshot();
+  const states = [...requestIds].flatMap((id) => store.get(id) ?? []);
+  let endedAt: number | undefined;
+  if (!isBusy(queue)) {
+    const eventTimes = states.map(getSettledAt);
+    // An unchanged time belongs to an earlier batch, even if the clock stepped
+    // back since.
+    if (queue.lastEventAt !== queueAtOpen.lastEventAt) {
+      eventTimes.push(queue.lastEventAt);
+    }
+    endedAt = Math.max(openedAt, ...eventTimes);
+  }
+  return {
+    states,
+    openedAt,
+    endedAt,
+    pendingCount: queue.pendingCount,
+    droppedCount: queue.droppedCount - queueAtOpen.droppedCount,
+  };
 }
 
 type ProgressTransientFields = Pick<
@@ -203,13 +256,14 @@ export function cancelProgressState(requestId: string, reason?: string): void {
 }
 
 export function clearProgressState(requestId: string): void {
+  latestBatch?.requestIds.delete(requestId);
   store.delete(requestId);
   postedResultIds.delete(requestId);
 }
 export function resetProgressStore(): void {
   store.clear();
   postedResultIds.clear();
-  latestBatchOpening = undefined;
+  latestBatch = undefined;
 }
 
 export function makeTaskPreview(task: string): string {
@@ -257,121 +311,4 @@ function isMeaningfulProgressErrorLine(line: string): boolean {
   if (/^Agent \S+:\s*\S+$/i.test(line)) return false;
   if (/^[\w.-]+:\d+:\d+/.test(line)) return false;
   return /[A-Za-z]/.test(line) && /\s/.test(line);
-}
-
-export interface DetailsProgress {
-  lastToolPreview?: string;
-  activityText?: string;
-  activeToolActivity?: ToolActivity;
-  progressLastToolPreview?: string;
-  newToolCallIds: string[];
-}
-
-function trackNewToolCall(
-  id: string,
-  preview: string,
-  seenToolCallIds: Set<string>,
-  state: DetailsProgress,
-): void {
-  if (seenToolCallIds.has(id)) return;
-  seenToolCallIds.add(id);
-  state.newToolCallIds.push(id);
-  state.lastToolPreview = preview;
-}
-
-function extractProgressFromExistingProgress(
-  progress: {
-    activityText?: string | undefined;
-    activeToolActivity?: ToolActivity | undefined;
-    lastToolPreview?: string | undefined;
-    toolCalls: { id: string; preview: string }[];
-  },
-  seenToolCallIds: Set<string>,
-  state: DetailsProgress,
-): void {
-  if (
-    typeof progress.activityText === "string" &&
-    progress.activityText.trim()
-  ) {
-    state.activityText = normalizeAndTruncate(progress.activityText);
-  }
-  if (progress.activeToolActivity) {
-    state.activeToolActivity = progress.activeToolActivity;
-  }
-  const previewValue = progress.lastToolPreview;
-  const truncatedPreview =
-    typeof previewValue === "string" && previewValue.trim()
-      ? normalizeAndTruncate(previewValue)
-      : undefined;
-  if (truncatedPreview) {
-    state.progressLastToolPreview = truncatedPreview;
-  }
-  const hasToolCalls = progress.toolCalls.some(isDerivedToolCall);
-  for (const toolCall of progress.toolCalls) {
-    if (!isDerivedToolCall(toolCall)) continue;
-    const preview = normalizeAndTruncate(toolCall.preview);
-    trackNewToolCall(toolCall.id, preview, seenToolCallIds, state);
-  }
-  if (truncatedPreview && !hasToolCalls) {
-    state.lastToolPreview = truncatedPreview;
-  }
-}
-
-function extractProgressFromMessages(
-  messages: SingleResult["messages"] = [],
-  seenToolCallIds: Set<string>,
-  state: DetailsProgress,
-): void {
-  for (const msg of messages) {
-    if (msg.role !== "assistant" || !Array.isArray(msg.content)) continue;
-    for (const part of msg.content) {
-      if (isToolCallPart(part)) {
-        const preview = makeToolPreview(part.name, part.arguments);
-        trackNewToolCall(part.id, preview, seenToolCallIds, state);
-      }
-    }
-  }
-}
-
-export function extractProgressFromDetails(
-  details: SubagentDetails,
-  seenToolCallIds: Set<string>,
-): DetailsProgress {
-  const state: DetailsProgress = { newToolCallIds: [] };
-  const results = Array.isArray(details.results) ? details.results : [];
-  for (const result of results) {
-    if (result.progress) {
-      extractProgressFromExistingProgress(
-        result.progress,
-        seenToolCallIds,
-        state,
-      );
-      continue;
-    }
-    const messages = Array.isArray(result.messages) ? result.messages : [];
-    extractProgressFromMessages(messages, seenToolCallIds, state);
-  }
-  return state;
-}
-
-function isDerivedToolCall(part: unknown): part is {
-  id: string;
-  preview: string;
-} {
-  if (!isPlainRecord(part)) return false;
-  return typeof part["id"] === "string" && typeof part["preview"] === "string";
-}
-
-export function isToolCallPart(part: unknown): part is {
-  type: "toolCall";
-  id: string;
-  name: string;
-  arguments?: Record<string, unknown>;
-} {
-  if (!isPlainRecord(part)) return false;
-  return (
-    part["type"] === "toolCall" &&
-    typeof part["id"] === "string" &&
-    typeof part["name"] === "string"
-  );
 }

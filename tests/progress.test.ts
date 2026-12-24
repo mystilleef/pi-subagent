@@ -9,7 +9,6 @@ import {
 import type { SubagentTheme } from "../src/output/ui.js";
 import {
   cancelProgressState,
-  clearProgressState,
   createProgressState,
   failProgressState,
   finalizeProgressState,
@@ -18,22 +17,13 @@ import {
   markProgressResultPosted,
   patchProgressState,
   renderSubagentProgress,
+  resetProgressStore,
 } from "../src/progress/progress.js";
 import { formatDescendantTally } from "../src/progress/progress-format.js";
 import type { ProgressStatus } from "../src/progress/progress-state.js";
 import type { ToolActivity, UsageInstanceNode } from "../src/shared/types.js";
 
-afterEach(() => {
-  jest.useRealTimers();
-  clearProgressState("req-1");
-  clearProgressState("req-2");
-  clearProgressState("rend-live");
-  clearProgressState("iso-success");
-  clearProgressState("iso-error");
-  clearProgressState("iso-running");
-  for (let i = 1; i <= 12; i++) clearProgressState(`rend-${i}`);
-  clearProgressState("inv-1");
-});
+afterEach(resetProgressStore);
 
 describe("unconfirmed thinking progress propagation", () => {
   test("renderSubagentProgress shows requested level in progress box", () => {
@@ -104,34 +94,30 @@ function renderText(
   return renderLines(rendered).join("\n");
 }
 
-/** Renders a running card for `activity` on fresh state, then clears it. */
+/** Renders a running card for `activity` on fresh state. */
 function renderActivityCard(
   requestId: string,
   activity?: ToolActivity,
   {
     theme = makeMarkerTheme(),
     width = 120,
-  }: { theme?: SubagentTheme; width?: number } = {},
+    expanded = false,
+  }: { theme?: SubagentTheme; width?: number; expanded?: boolean } = {},
 ): readonly string[] {
   createProgressState(requestId, "agent", "task");
-  try {
-    if (activity)
-      patchProgressState(requestId, { activeToolActivity: activity });
-    const card = renderSubagentProgress(
-      {
-        customType: "subagent-progress",
-        content: "",
-        display: true,
-        details: { requestId },
-      },
-      { expanded: false },
-      theme,
-    );
-    if (!card) throw new Error(`progress card missing for ${requestId}`);
-    return card.render(width);
-  } finally {
-    clearProgressState(requestId);
-  }
+  if (activity) patchProgressState(requestId, { activeToolActivity: activity });
+  const card = renderSubagentProgress(
+    {
+      customType: "subagent-progress",
+      content: "",
+      display: true,
+      details: { requestId },
+    },
+    { expanded },
+    theme,
+  );
+  if (!card) throw new Error(`progress card missing for ${requestId}`);
+  return card.render(width);
 }
 
 function findActivityRow(lines: readonly string[]): string {
@@ -311,13 +297,12 @@ test("renderSubagentProgress running omits unknown tool arguments", () => {
   patchProgressState("rend-12", {
     activeToolActivity: {
       toolName: "unknown_tool",
-      inputSummary: "unknown_tool",
+      inputSummary: makeToolPreview("unknown_tool", {
+        token: "secret-token",
+        password: "secret-password",
+        nested: { value: "secret-nested" },
+      }),
     },
-    lastToolPreview: makeToolPreview("unknown_tool", {
-      token: "secret-token",
-      password: "secret-password",
-      nested: { value: "secret-nested" },
-    }),
   });
   const theme = makeMarkerTheme();
   const result = renderSubagentProgress(
@@ -338,6 +323,7 @@ test("renderSubagentProgress running omits unknown tool arguments", () => {
     "[toolPendingBg]   <dim>→</dim> <text>unknown_tool</text>",
   );
   expect(toolLine).not.toContain(":");
+  expect(toolLine).not.toContain("(hidden)");
   expect(text).not.toContain("secret");
 });
 
@@ -585,7 +571,6 @@ test("renderSubagentProgress expanded success ignores patched raw multiline outp
   finalizeProgressState("rend-3", "done");
   patchProgressState("rend-3", {
     finalOutput: "done\nraw detail SHOULD_NOT_RENDER",
-    lastToolPreview: "SHOULD_NOT_RENDER_TOOL",
   });
   const theme = makeTheme();
   const result = renderSubagentProgress(
@@ -601,7 +586,6 @@ test("renderSubagentProgress expanded success ignores patched raw multiline outp
   const text = renderText(result);
   expect(text).toContain("done");
   expect(text).not.toContain("SHOULD_NOT_RENDER");
-  expect(text).not.toContain("SHOULD_NOT_RENDER_TOOL");
 });
 
 test("renderSubagentProgress final success with output uses text fallback when no Markdown", () => {
@@ -658,16 +642,19 @@ test("renderSubagentProgress cancelled state shows cancelled", () => {
   ).toBe(true);
 });
 
-test("renderSubagentProgress terminal states omit patched tool preview", () => {
+test("renderSubagentProgress terminal states omit late tool activity", () => {
+  const late = {
+    activeToolActivity: { toolName: "bash", inputSummary: "SHOULD_NOT_RENDER" },
+  };
   createProgressState("rend-10", "ok-agent", "success task");
   finalizeProgressState("rend-10", "final result text");
-  patchProgressState("rend-10", { lastToolPreview: "SHOULD_NOT_RENDER" });
+  patchProgressState("rend-10", late);
   createProgressState("rend-11", "err-agent", "error task");
   failProgressState("rend-11", "child failed");
-  patchProgressState("rend-11", { lastToolPreview: "SHOULD_NOT_RENDER" });
+  patchProgressState("rend-11", late);
   createProgressState("rend-12", "cancel-agent", "cancel task");
   cancelProgressState("rend-12", "user cancelled");
-  patchProgressState("rend-12", { lastToolPreview: "SHOULD_NOT_RENDER" });
+  patchProgressState("rend-12", late);
   const theme = makeTheme();
   for (const requestId of ["rend-10", "rend-11", "rend-12"]) {
     const result = renderSubagentProgress(
@@ -799,7 +786,6 @@ test("renderSubagentProgress unknown status renders header-only card", () => {
   // Header line inside the box padding; no body, tally, task, or footer.
   expect(lines).toHaveLength(3);
   expect(lines[1]).toContain("[unknown]");
-  clearProgressState("inv-unknown");
 });
 
 test("cancelled progress without reason renders header-only card", () => {
@@ -821,7 +807,6 @@ test("cancelled progress without reason renders header-only card", () => {
   expect(lines).toHaveLength(3);
   expect(lines[1]).toContain("[cancelled]");
   expect(lines[1]).not.toContain("cancel quietly");
-  clearProgressState("inv-no-reason");
 });
 
 test("running progress without tool activity renders thinking row", () => {
@@ -842,7 +827,6 @@ test("running progress without tool activity renders thinking row", () => {
   expect(lines[1]).toContain("[running]");
   expect(lines[1]).not.toContain("warming up");
   expect(renderText(result)).toContain("thinking");
-  clearProgressState("inv-no-activity");
 });
 
 test("renderSubagentProgress keeps running elapsed live", () => {
@@ -865,34 +849,6 @@ test("renderSubagentProgress keeps running elapsed live", () => {
   expect(renderText(result)).toContain("4s");
 });
 
-test("running progress renders long single activity as one line at narrow width", () => {
-  createProgressState("rend-1", "agent", "task");
-  patchProgressState("rend-1", {
-    activeToolActivity: {
-      toolName: "bash",
-      inputSummary: `bash: ${"x".repeat(200)}`,
-    },
-    lastToolPreview: `bash: ${"x".repeat(200)}`,
-  });
-  const theme = makeTheme();
-  const result = renderSubagentProgress(
-    {
-      customType: "subagent-progress",
-      content: "",
-      display: true,
-      details: { requestId: "rend-1" },
-    },
-    { expanded: false },
-    theme,
-  );
-  expect(result).toBeDefined();
-  const lines = renderLinesAtWidth(result, 60);
-  const toolLines = lines.filter((line) => line.includes("→"));
-  expect(toolLines).toHaveLength(1);
-  const visibleText = stripAnsiAndWrappers(toolLines[0] ?? "");
-  expect(visibleText.length).toBeLessThanOrEqual(60);
-  expect(toolLines[0]).toContain("…");
-});
 test("running progress renders nested activity chain as one line at medium width", () => {
   createProgressState("rend-1", "agent", "task");
   patchProgressState("rend-1", {
@@ -928,85 +884,6 @@ test("running progress renders nested activity chain as one line at medium width
   expect(toolLines[0]).toContain("bash");
   expect(toolLines[0]).toContain("›");
   expect(toolLines[0]).not.toContain("subagent:");
-});
-test("running progress handles very narrow render width without wrapping", () => {
-  createProgressState("rend-1", "agent", "task");
-  patchProgressState("rend-1", {
-    activeToolActivity: {
-      toolName: "bash",
-      inputSummary: "bash: ls",
-    },
-    lastToolPreview: "bash: ls",
-  });
-  const theme = makeTheme();
-  const result = renderSubagentProgress(
-    {
-      customType: "subagent-progress",
-      content: "",
-      display: true,
-      details: { requestId: "rend-1" },
-    },
-    { expanded: false },
-    theme,
-  );
-  expect(result).toBeDefined();
-  const lines = renderLinesAtWidth(result, 30);
-  const toolLines = lines.filter((line) => line.includes("→"));
-  expect(toolLines).toHaveLength(1);
-  const visibleText = stripAnsiAndWrappers(toolLines[0] ?? "");
-  expect(visibleText.length).toBeLessThanOrEqual(30);
-});
-test("running progress at width 120 keeps long activity within budget", () => {
-  createProgressState("rend-1", "agent", "task");
-  patchProgressState("rend-1", {
-    activeToolActivity: {
-      toolName: "bash",
-      inputSummary: `bash: ${"x".repeat(150)}`,
-    },
-    lastToolPreview: `bash: ${"x".repeat(150)}`,
-  });
-  const theme = makeTheme();
-  const result = renderSubagentProgress(
-    {
-      customType: "subagent-progress",
-      content: "",
-      display: true,
-      details: { requestId: "rend-1" },
-    },
-    { expanded: false },
-    theme,
-  );
-  expect(result).toBeDefined();
-  const lines = renderLinesAtWidth(result, 120);
-  const toolLines = lines.filter((line) => line.includes("→"));
-  expect(toolLines).toHaveLength(1);
-  const visibleText = stripAnsiAndWrappers(toolLines[0] ?? "");
-  expect(visibleText.length).toBeLessThanOrEqual(120);
-  expect(toolLines[0]).toContain("…");
-});
-test("collapsed running presentation preserves targetless tool formatting", () => {
-  createProgressState("rend-1", "agent", "task");
-  patchProgressState("rend-1", {
-    activeToolActivity: { toolName: "bash", inputSummary: "bash" },
-    lastToolPreview: "bash",
-  });
-  const theme = makeMarkerTheme();
-  const result = renderSubagentProgress(
-    {
-      customType: "subagent-progress",
-      content: "",
-      display: true,
-      details: { requestId: "rend-1" },
-    },
-    { expanded: false },
-    theme,
-  );
-  expect(result).toBeDefined();
-  const toolLine = renderLines(result).find((line) => line.includes("bash"));
-  expect(toolLine).toStartWith(
-    "[toolPendingBg]   <dim>→</dim> <text>bash</text>",
-  );
-  expect(toolLine).not.toContain("<dim>:");
 });
 test("expanded running presentation includes task preview on separate line", () => {
   createProgressState("rend-1", "agent", "do the important task");
@@ -1117,33 +994,6 @@ test("running progress omits activity row when render width leaves no budget", (
   );
   expect(header).toBeDefined();
 });
-test("running progress truncates long toolName fallback at narrow positive width", () => {
-  createProgressState("rend-1", "agent", "task");
-  const longToolName = `very-long-tool-name-${"x".repeat(100)}`;
-  patchProgressState("rend-1", {
-    activeToolActivity: { toolName: longToolName },
-    lastToolPreview: longToolName,
-  });
-  const theme = makeTheme();
-  const result = renderSubagentProgress(
-    {
-      customType: "subagent-progress",
-      content: "",
-      display: true,
-      details: { requestId: "rend-1" },
-    },
-    { expanded: false },
-    theme,
-  );
-  expect(result).toBeDefined();
-  const width = 25;
-  const lines = renderLinesAtWidth(result, width);
-  const toolLines = lines.filter((line) => line.includes("→"));
-  expect(toolLines).toHaveLength(1);
-  const visibleText = stripAnsiAndWrappers(toolLines[0] ?? "");
-  expect(visibleText.length).toBeLessThanOrEqual(width);
-  expect(toolLines[0]).toContain("…");
-});
 test.each([
   {
     name: "running progress omits activity row for long toolName fallback at zero budget",
@@ -1175,70 +1025,20 @@ test.each([
   const lines = renderLinesAtWidth(result, row.width);
   expect(lines.filter((line) => line.includes("→")).length).toBe(0);
 });
-test("running progress prevents toolName fallback wrapping at previously-wrapping widths", () => {
-  createProgressState("rend-1", "agent", "task");
-  const longToolName = `tool-with-very-long-name-${"z".repeat(80)}`;
-  patchProgressState("rend-1", {
-    activeToolActivity: { toolName: longToolName },
-    lastToolPreview: longToolName,
-  });
-  const theme = makeTheme();
-  const result = renderSubagentProgress(
-    {
-      customType: "subagent-progress",
-      content: "",
-      display: true,
-      details: { requestId: "rend-1" },
-    },
-    { expanded: false },
-    theme,
-  );
-  expect(result).toBeDefined();
-  for (const width of [15, 20, 25, 30, 40]) {
-    const lines = renderLinesAtWidth(result, width);
-    const toolLines = lines.filter((line) => line.includes("→"));
-    expect(toolLines.length).toBeLessThanOrEqual(1);
-    if (toolLines.length === 1) {
-      const visibleText = stripAnsiAndWrappers(toolLines[0] ?? "");
-      expect(visibleText.length).toBeLessThanOrEqual(width);
-    }
-  }
-});
-test("running progress single activity stays within render width across sweep", () => {
-  createProgressState("rend-1", "agent", "task");
-  patchProgressState("rend-1", {
-    activeToolActivity: {
-      toolName: "bash",
-      inputSummary: `bash: ${"x".repeat(200)}`,
-    },
-    lastToolPreview: `bash: ${"x".repeat(200)}`,
-  });
-  const theme = makeTheme();
-  const result = renderSubagentProgress(
-    {
-      customType: "subagent-progress",
-      content: "",
-      display: true,
-      details: { requestId: "rend-1" },
-    },
-    { expanded: false },
-    theme,
-  );
-  expect(result).toBeDefined();
-  for (const width of [10, 20, 40, 60, 80, 120]) {
-    const lines = renderLinesAtWidth(result, width);
-    const toolLines = lines.filter((line) => line.includes("→"));
-    expect(toolLines.length).toBeLessThanOrEqual(1);
-    if (toolLines.length === 1) {
-      const visibleText = stripAnsiAndWrappers(toolLines[0] ?? "");
-      expect(visibleText.length).toBeLessThanOrEqual(width);
-    }
-  }
-});
-test("running progress nested activity chain stays within budget at very narrow widths", () => {
-  createProgressState("rend-1", "agent", "task");
-  patchProgressState("rend-1", {
-    activeToolActivity: {
+test.each<{ name: string; activity: ToolActivity; widths: number[] }>([
+  {
+    name: "a long target",
+    activity: { toolName: "bash", inputSummary: `bash: ${"x".repeat(200)}` },
+    widths: [10, 20, 40, 60, 80, 120],
+  },
+  {
+    name: "a long tool name without a summary",
+    activity: { toolName: `very-long-tool-name-${"x".repeat(100)}` },
+    widths: [15, 20, 25, 30, 40],
+  },
+  {
+    name: "a nested chain",
+    activity: {
       toolName: "subagent",
       inputSummary: "subagent: build-with-long-description-here",
       child: {
@@ -1246,29 +1046,18 @@ test("running progress nested activity chain stays within budget at very narrow 
         inputSummary: "bash: make-build-verbose-compiler-output-here",
       },
     },
-    lastToolPreview:
-      "subagent: build-with-long-description-here - bash: make-build-verbose-compiler-output-here",
-  });
-  const theme = makeTheme();
-  const result = renderSubagentProgress(
-    {
-      customType: "subagent-progress",
-      content: "",
-      display: true,
-      details: { requestId: "rend-1" },
-    },
-    { expanded: false },
-    theme,
-  );
-  expect(result).toBeDefined();
-  for (const width of [15, 20, 30]) {
-    const lines = renderLinesAtWidth(result, width);
-    const toolLines = lines.filter((line) => line.includes("→"));
-    expect(toolLines.length).toBeLessThanOrEqual(1);
-    if (toolLines.length === 1) {
-      const visibleText = stripAnsiAndWrappers(toolLines[0] ?? "");
-      expect(visibleText.length).toBeLessThanOrEqual(width);
-    }
+    widths: [15, 20, 30],
+  },
+])("running progress clips $name to one row", ({ activity, widths }) => {
+  for (const width of widths) {
+    const rows = renderActivityCard("rend-1", activity, {
+      theme: makeTheme(),
+      width,
+    }).filter((line) => line.includes("→"));
+    expect(rows).toHaveLength(1);
+    const row = stripAnsiAndWrappers(rows[0] ?? "");
+    expect(row.length).toBeLessThanOrEqual(width);
+    expect(row).toContain("…");
   }
 });
 test("running progress preserves sensitive tool name without redaction", () => {
@@ -1365,7 +1154,6 @@ describe("renderSubagentProgress", () => {
     );
     expect(result).toBeDefined();
     expect(result?.render(120)).toEqual([]);
-    clearProgressState("nonexistent-id");
   });
 
   test("message with valid requestId returns component", () => {
@@ -1377,7 +1165,6 @@ describe("renderSubagentProgress", () => {
       fakeTheme,
     );
     expect(result).toBeDefined();
-    clearProgressState(requestId);
   });
 });
 
@@ -1395,7 +1182,6 @@ describe("progress visibility after result posting", () => {
     markProgressResultPosted(requestId);
     expect(component?.render(120)).toEqual([]);
     expect(getProgressState(requestId)).toBeDefined();
-    clearProgressState(requestId);
   });
 
   test("component created after result posting renders zero lines", () => {
@@ -1410,7 +1196,6 @@ describe("progress visibility after result posting", () => {
     expect(component).toBeDefined();
     expect(component?.render(120)).toEqual([]);
     expect(getProgressState(requestId)).toBeDefined();
-    clearProgressState(requestId);
   });
 
   test("terminal status alone never hides progress", () => {
@@ -1423,7 +1208,6 @@ describe("progress visibility after result posting", () => {
       fakeTheme,
     );
     expect(component?.render(120).length).toBeGreaterThan(0);
-    clearProgressState(requestId);
   });
 
   test("root cancellation without result preserves live card, reload renders no card", () => {
@@ -1436,14 +1220,13 @@ describe("progress visibility after result posting", () => {
       fakeTheme,
     );
     expect(live?.render(120).join("\n")).toContain("cancelled");
-    clearProgressState(requestId);
+    resetProgressStore();
     const replay = renderSubagentProgress(
       { details: { requestId } },
       { expanded: false },
       fakeTheme,
     );
     expect(replay?.render(120)).toEqual([]);
-    clearProgressState(requestId);
   });
 });
 
@@ -1463,7 +1246,6 @@ describe("ordinal-aware progress titles", () => {
     const text2 = rendered2?.render(80).join("\n") ?? "";
     expect(text2).toContain("#2");
     expect(text2).toContain("brave-otter");
-    clearProgressState("ord-prog-2");
     createProgressState("ord-prog-1", "build", "do work", "brave-otter", 1);
     const rendered1 = renderSubagentProgress(
       {
@@ -1478,22 +1260,11 @@ describe("ordinal-aware progress titles", () => {
     const text1 = rendered1?.render(80).join("\n") ?? "";
     expect(text1).not.toContain("#1");
     expect(text1).toContain("brave-otter");
-    clearProgressState("ord-prog-1");
   });
 });
 
 describe("live progress accounting integration", () => {
-  const liveIds: string[] = [];
-
-  function track(id: string): string {
-    liveIds.push(id);
-    return id;
-  }
-
-  afterEach(() => {
-    for (const id of liveIds.splice(0)) clearProgressState(id);
-    resetUsageLedger();
-  });
+  afterEach(resetUsageLedger);
 
   function makeChild(
     id: string,
@@ -1540,7 +1311,7 @@ describe("live progress accounting integration", () => {
       expect(attach.ok).toBe(true);
     }
     createProgressState(
-      track(requestId),
+      requestId,
       "build",
       "do the important task",
       "root-run",
@@ -1568,7 +1339,7 @@ describe("live progress accounting integration", () => {
   }
 
   test("collapsed running adds descendant tally and leaf keeps existing rendering", () => {
-    const withKids = track("live-collapsed-1");
+    const withKids = "live-collapsed-1";
     setupRootWithChildren(withKids, [
       makeChild("c-a", "explorer", "able-fox", 1000),
       makeChild("c-b", "worker", "bold-owl", 1100),
@@ -1583,7 +1354,7 @@ describe("live progress accounting integration", () => {
     expect(text).toContain("worker");
     expect(text).toContain("→ bash ls");
 
-    const leaf = track("live-leaf-1");
+    const leaf = "live-leaf-1";
     resetUsageLedger();
     createProgressState(leaf, "build", "do the important task", "root-run");
     patchProgressState(leaf, {
@@ -1596,7 +1367,7 @@ describe("live progress accounting integration", () => {
   });
 
   test("collapsed running tally omits run cost while retaining glyph-first groups", () => {
-    const requestId = track("live-run-cost-1");
+    const requestId = "live-run-cost-1";
     setupRootWithChildren(requestId, [
       makeChild("c-a", "explorer", "able-fox", 1000),
       makeChild("c-b", "worker", "bold-owl", 1100),
@@ -1617,7 +1388,7 @@ describe("live progress accounting integration", () => {
   });
 
   test("expanded running adds bounded tree alongside activity and shows all siblings", () => {
-    const requestId = track("live-expanded-1");
+    const requestId = "live-expanded-1";
     setupRootWithChildren(requestId, [
       makeChild("sib-a", "explorer", "able-fox", 1000),
       makeChild("sib-b", "worker", "bold-owl", 1100),
@@ -1645,7 +1416,7 @@ describe("live progress accounting integration", () => {
   });
 
   test("rerenders reflect current ledger changes with running counts and omitted totals", () => {
-    const requestId = track("live-fresh-1");
+    const requestId = "live-fresh-1";
     setupRootWithChildren(requestId, [
       makeChild("fresh-a", "explorer", "able-fox", 1000),
     ]);
@@ -1709,7 +1480,7 @@ describe("live progress accounting integration", () => {
   });
 
   test("title and tree nodes omit ordinal 1 and tally uses full query", () => {
-    const requestId = track("live-ordinal-1");
+    const requestId = "live-ordinal-1";
     setupRootWithChildren(
       requestId,
       [makeChild("ord-child", "explorer", "able-fox", 1000, "running", 1)],
@@ -1732,7 +1503,7 @@ describe("live progress accounting integration", () => {
   });
 
   test("oversized live query bounds tree to 50 nodes while tally keeps full count", () => {
-    const requestId = track("live-oversized-1");
+    const requestId = "live-oversized-1";
     const children: UsageInstanceNode[] = [];
     for (let i = 0; i < 60; i += 1) {
       children.push(
@@ -1752,7 +1523,7 @@ describe("live progress accounting integration", () => {
   });
 
   test("terminal cards keep styling with tally and tree and narrow width suppresses tally", () => {
-    const requestId = track("live-terminal-1");
+    const requestId = "live-terminal-1";
     setupRootWithChildren(requestId, [
       makeChild("term-a", "explorer", "able-fox", 1000),
     ]);
@@ -1773,7 +1544,7 @@ describe("live progress accounting integration", () => {
   });
 
   test("missing ledger entry falls back to existing rendering without throw", () => {
-    const requestId = track("live-missing-1");
+    const requestId = "live-missing-1";
     resetUsageLedger();
     createProgressState(
       requestId,
@@ -1794,7 +1565,7 @@ describe("live progress accounting integration", () => {
   });
 
   test("collapsed success without output renders tally without output line", () => {
-    const requestId = track("live-no-output-collapsed");
+    const requestId = "live-no-output-collapsed";
     setupRootWithChildren(requestId, [
       makeChild("noc-a", "explorer", "able-fox", 1000),
     ]);
@@ -1813,7 +1584,7 @@ describe("live progress accounting integration", () => {
   });
 
   test("expanded success without output omits body but shows task with tree and tally", () => {
-    const requestId = track("live-no-output-expanded");
+    const requestId = "live-no-output-expanded";
     setupRootWithChildren(requestId, [
       makeChild("noe-a", "explorer", "able-fox", 1000),
     ]);
@@ -1843,7 +1614,7 @@ describe("live progress accounting integration", () => {
   ])(
     "collapsed $state keeps stopped text with descendant tally",
     ({ settle, stoppedText }) => {
-      const requestId = track(`live-collapsed-stopped-${stoppedText}`);
+      const requestId = `live-collapsed-stopped-${stoppedText}`;
       setupRootWithChildren(requestId, [
         makeChild("stop-a", "explorer", "able-fox", 1000),
       ]);
@@ -1871,7 +1642,7 @@ describe("live progress accounting integration", () => {
   ])(
     "expanded $state adds bounded tree lines after stopped text",
     ({ settle, stoppedText }) => {
-      const requestId = track(`live-expanded-stopped-${stoppedText}`);
+      const requestId = `live-expanded-stopped-${stoppedText}`;
       setupRootWithChildren(requestId, [
         makeChild("stop-b", "explorer", "able-fox", 1000),
       ]);
@@ -1947,7 +1718,6 @@ test("progress cards use semantic role hierarchy", () => {
   expect(text).not.toContain("<muted>task: do task</muted>");
   expect(text).not.toContain("<muted>→</muted>");
   expect(text).not.toContain("<muted>provider/model:high</muted>");
-  clearProgressState(requestId);
   resetUsageLedger();
 });
 
@@ -1990,6 +1760,56 @@ describe("T-002 innermost activity and tool-free thinking", () => {
     expect(text).toContain("inner");
     expect(text).toContain("inner-inst");
     expect(text).not.toContain("outer-inst");
+  });
+
+  test("retains delegate identity through unnamed hops in transcript and expanded cards", () => {
+    const activity: ToolActivity = {
+      toolName: "subagent",
+      inputSummary: "subagent: outer",
+      instanceName: "outer-inst",
+      child: {
+        toolName: "subagent",
+        inputSummary: "subagent",
+        child: {
+          toolName: "subagent",
+          inputSummary: "subagent: inner",
+          instanceName: "inner-inst",
+          child: { toolName: "bash", inputSummary: "bash: test" },
+        },
+      },
+    };
+    for (const expanded of [false, true]) {
+      const text = renderActivityCard(`t002-lineage-${expanded}`, activity, {
+        expanded,
+      }).join("\n");
+      expect(text).toContain("<dim>…</dim>");
+      expect(text).toContain("inner");
+      expect(text).toContain("inner-inst");
+      expect(text).toContain("<text>bash</text>");
+    }
+  });
+
+  test("renders nested redaction alone in transcript and expanded cards", () => {
+    const activity: ToolActivity = {
+      toolName: "subagent",
+      inputSummary: "subagent: outer",
+      instanceName: "outer-inst",
+      child: {
+        toolName: "subagent",
+        inputSummary: "subagent: inner",
+        instanceName: "inner-inst",
+        child: { toolName: "tool", inputSummary: "secret-token" },
+      },
+    };
+    for (const expanded of [false, true]) {
+      const row = findActivityRow(
+        renderActivityCard(`t002-hidden-${expanded}`, activity, { expanded }),
+      );
+      expect(row).toContain("(hidden)");
+      expect(row).not.toContain("outer");
+      expect(row).not.toContain("inner");
+      expect(row).not.toContain("secret");
+    }
   });
 
   test("renders unnamed delegation as tool subagent without identity", () => {
@@ -2285,7 +2105,6 @@ describe("expanded progress card usage tree", () => {
         "<muted>✓</muted> <toolTitle>worker</toolTitle> <dim>#2</dim> <accent><italic>child-one</italic></accent><dim> · </dim><dim>1.2s</dim>",
       );
     } finally {
-      clearProgressState(requestId);
       resetUsageLedger();
     }
   });
@@ -2307,7 +2126,6 @@ describe("expanded progress card usage tree", () => {
         expect(treeLines).toHaveLength(2);
       }
     } finally {
-      clearProgressState(requestId);
       resetUsageLedger();
     }
   });
@@ -2327,7 +2145,6 @@ describe("expanded progress card usage tree", () => {
       expect(lines).toContainEqual(expect.stringContaining("✓ explorer ab…"));
       for (const line of lines) expect(line.length).toBeLessThanOrEqual(20);
     } finally {
-      clearProgressState(requestId);
       resetUsageLedger();
     }
   });
@@ -2352,7 +2169,6 @@ describe("expanded progress card usage tree", () => {
       expect(text).toContain("1 spawned");
       expect(text).not.toContain("able-fox");
     } finally {
-      clearProgressState(requestId);
       resetUsageLedger();
     }
   });

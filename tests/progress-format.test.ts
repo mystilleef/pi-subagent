@@ -2,9 +2,9 @@ import { describe, expect, jest, mock, spyOn, test } from "bun:test";
 import * as realOs from "node:os";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import {
-  keepsActivityAction,
+  actionPiece,
+  describeActivity,
   type PathAnchors,
-  renderToolActionPieces,
   renderToolActivityPieces,
 } from "../src/progress/activity-display.js";
 import {
@@ -165,6 +165,16 @@ test.each([
     elapsedMs: 90000,
     expected: "1m 30s",
   },
+  {
+    name: "formatElapsed keeps settled minutes at one hour",
+    elapsedMs: 3_600_000,
+    expected: "60m 0s",
+  },
+  {
+    name: "formatElapsed keeps settled minutes and seconds above one hour",
+    elapsedMs: 3_661_000,
+    expected: "61m 1s",
+  },
   { name: "formatElapsed renders 0s for zero", elapsedMs: 0, expected: "0.0s" },
 ])("$name", (row) => {
   expect(formatElapsed(row.elapsedMs)).toBe(row.expected);
@@ -176,6 +186,31 @@ test.each([
   { name: "floors just-below-minute", elapsedMs: 59_999, expected: "59s" },
   { name: "keeps minute boundary", elapsedMs: 60_000, expected: "1m 0s" },
   { name: "keeps minutes and seconds", elapsedMs: 90_000, expected: "1m 30s" },
+  {
+    name: "keeps just-below-hour minutes and seconds",
+    elapsedMs: 3_599_999,
+    expected: "59m 59s",
+  },
+  {
+    name: "uses hours and whole minutes at one hour",
+    elapsedMs: 3_600_000,
+    expected: "1h 0m",
+  },
+  {
+    name: "drops seconds above one hour",
+    elapsedMs: 3_723_000,
+    expected: "1h 2m",
+  },
+  {
+    name: "floors minutes just below the next hour",
+    elapsedMs: 7_199_999,
+    expected: "1h 59m",
+  },
+  {
+    name: "supports multi-digit hours",
+    elapsedMs: 360_600_000,
+    expected: "100h 10m",
+  },
   { name: "clamps negative to zero", elapsedMs: -500, expected: "0s" },
   { name: "clamps NaN to zero", elapsedMs: Number.NaN, expected: "0s" },
   {
@@ -187,38 +222,28 @@ test.each([
   expect(formatLiveElapsed(row.elapsedMs)).toBe(row.expected);
 });
 
-test("format header stats separates live and settled precision", () => {
-  const settled = {
-    requestId: "req-live",
-    agent: "agent-a",
-    instanceName: "able-falcon",
-    taskPreview: "task a",
-    status: "running" as const,
-    startTime: 0,
-    toolCount: 0,
-  };
-  jest.setSystemTime(2500);
-  try {
-    expect(formatHeaderStats(settled)).toBe("0 tools · --% ctx · 2s");
-  } finally {
-    jest.useRealTimers();
-  }
-  expect(formatHeaderStats({ ...settled, durationMs: 2500 })).toBe(
-    "0 tools · --% ctx · 2.5s",
-  );
-  jest.setSystemTime(59_999);
-  try {
-    expect(formatHeaderStats(settled)).toBe("0 tools · --% ctx · 59s");
-  } finally {
-    jest.useRealTimers();
-  }
-  jest.setSystemTime(90_000);
-  try {
-    expect(formatHeaderStats(settled)).toBe("0 tools · --% ctx · 1m 30s");
-  } finally {
-    jest.useRealTimers();
-  }
-});
+test.each([
+  { elapsedMs: 2500, live: "2s", settled: "2.5s" },
+  { elapsedMs: 3_600_000, live: "1h 0m", settled: "60m 0s" },
+])(
+  "format header stats separates live and settled precision at $elapsedMs ms",
+  ({ elapsedMs, live, settled }) => {
+    const running = {
+      requestId: "req-live",
+      agent: "agent-a",
+      instanceName: "able-falcon",
+      taskPreview: "task a",
+      status: "running" as const,
+      startTime: 0,
+      toolCount: 0,
+    };
+    jest.setSystemTime(elapsedMs);
+    expect(formatHeaderStats(running)).toBe(`0 tools · --% ctx · ${live}`);
+    expect(formatHeaderStats({ ...running, durationMs: elapsedMs })).toBe(
+      `0 tools · --% ctx · ${settled}`,
+    );
+  },
+);
 
 test("format header stats renders tool count context percent and elapsed", () => {
   const stats = formatHeaderStats({
@@ -263,44 +288,40 @@ test("format header stats pluralizes zero singular and plural tool counts", () =
 
 test("format header stats handles zero usage and context fallbacks", () => {
   jest.setSystemTime(4000);
-  try {
-    const base = {
-      requestId: "req-1",
-      agent: "agent-a",
-      instanceName: "able-falcon",
-      taskPreview: "task a",
-      status: "running" as const,
-      startTime: 1000,
-      toolCount: 0,
-    };
-    expect(formatHeaderStats(base)).toBe("0 tools · --% ctx · 3s");
-    expect(
-      formatHeaderStats({
-        ...base,
-        contextTokens: -1,
-        contextWindowTokens: 100,
-      }),
-    ).toBe("0 tools · 0% ctx · 3s");
-    expect(
-      formatHeaderStats({
-        ...base,
-        contextTokens: Number.NaN,
-        contextWindowTokens: 100,
-      }),
-    ).toBe("0 tools · 0% ctx · 3s");
-    expect(
-      formatHeaderStats({ ...base, contextTokens: 50, contextWindowTokens: 0 }),
-    ).toBe("0 tools · --% ctx · 3s");
-    expect(
-      formatHeaderStats({
-        ...base,
-        contextTokens: 50,
-        contextWindowTokens: Number.POSITIVE_INFINITY,
-      }),
-    ).toBe("0 tools · --% ctx · 3s");
-  } finally {
-    jest.useRealTimers();
-  }
+  const base = {
+    requestId: "req-1",
+    agent: "agent-a",
+    instanceName: "able-falcon",
+    taskPreview: "task a",
+    status: "running" as const,
+    startTime: 1000,
+    toolCount: 0,
+  };
+  expect(formatHeaderStats(base)).toBe("0 tools · --% ctx · 3s");
+  expect(
+    formatHeaderStats({
+      ...base,
+      contextTokens: -1,
+      contextWindowTokens: 100,
+    }),
+  ).toBe("0 tools · 0% ctx · 3s");
+  expect(
+    formatHeaderStats({
+      ...base,
+      contextTokens: Number.NaN,
+      contextWindowTokens: 100,
+    }),
+  ).toBe("0 tools · 0% ctx · 3s");
+  expect(
+    formatHeaderStats({ ...base, contextTokens: 50, contextWindowTokens: 0 }),
+  ).toBe("0 tools · --% ctx · 3s");
+  expect(
+    formatHeaderStats({
+      ...base,
+      contextTokens: 50,
+      contextWindowTokens: Number.POSITIVE_INFINITY,
+    }),
+  ).toBe("0 tools · --% ctx · 3s");
 });
 
 test("renderToolActivity returns undefined for undefined activity", () => {
@@ -422,6 +443,18 @@ test.each([
     budget: 0,
     expected: "",
   },
+  {
+    name: "renderActivityText returns a lone ellipsis for a one-column budget",
+    inputSummary: "bash: ls",
+    budget: 1,
+    expected: "…",
+  },
+  {
+    name: "renderActivityText keeps the tool alone when no target column remains",
+    inputSummary: "bash: ls",
+    budget: 5,
+    expected: "bash",
+  },
 ])("$name", (row) => {
   expect(
     renderActivityText(
@@ -451,29 +484,17 @@ test("renderActivityText truncates innermost once with shared budget", () => {
   expect(result).toMatch(/…$/);
 });
 
-test("renderActivityText preserves innermost when within budget", () => {
-  const activity: ToolActivity = {
-    toolName: "subagent",
-    inputSummary: "short-one",
-    child: {
-      toolName: "bash",
-      inputSummary: "short-two",
-    },
-  };
-  expect(renderActivityText(activity, 80)).toBe("bash short-two");
-});
-
-test("renderActivityText replaces only sensitive target with hidden", () => {
-  const activity: ToolActivity = {
-    toolName: "subagent",
-    inputSummary: "reading config",
-    child: {
-      toolName: "bash",
-      inputSummary: "secret-token.yaml",
-    },
-  };
-  expect(renderActivityText(activity, 80)).toBe("bash (hidden)");
-});
+test.each(["secret-token.yaml", "bash: cat secret-token.yaml"])(
+  "renderActivityText replaces only the sensitive target of %p with hidden",
+  (inputSummary) => {
+    const activity: ToolActivity = {
+      toolName: "subagent",
+      inputSummary: "reading config",
+      child: { toolName: "bash", inputSummary },
+    };
+    expect(renderActivityText(activity, 80)).toBe("bash (hidden)");
+  },
+);
 
 test("renderActivityText shows innermost tool when parent unnamed", () => {
   const activity: ToolActivity = {
@@ -488,33 +509,6 @@ test("renderActivityText shows innermost tool when parent unnamed", () => {
   expect(renderActivityText(activity, 80)).toBe("bash child-task");
 });
 
-test("renderActivityText applies tight budget correctly", () => {
-  const activity: ToolActivity = {
-    toolName: "subagent",
-    inputSummary: "this-is-a-very-long-first-segment",
-    child: {
-      toolName: "bash",
-      inputSummary: "this-is-a-very-long-second-segment",
-    },
-  };
-  const result = renderActivityText(activity, 30);
-  expect(result).toBeDefined();
-  expect(result?.length).toBeLessThanOrEqual(30);
-  expect(result).toMatch(/…$/);
-});
-
-test("renderActivityText respects narrow width budget", () => {
-  const activity: ToolActivity = {
-    toolName: "bash",
-    inputSummary:
-      "bash: this-is-a-very-long-command-that-exceeds-narrow-budget",
-  };
-  const result = renderActivityText(activity, 20);
-  expect(result).toBeDefined();
-  expect(result?.length).toBeLessThanOrEqual(20);
-  expect(result).toMatch(/…$/);
-});
-
 test("renderActivityText returns empty string for negative budget", () => {
   expect(
     renderActivityText({ toolName: "bash", inputSummary: "bash: ls" }, -5),
@@ -527,57 +521,6 @@ test("renderActivityText returns empty string for zero budget with sensitive tex
     inputSummary: "reading secret-token.yaml",
   };
   expect(renderActivityText(activity, 0)).toBe("");
-});
-
-test("renderActivityText protects sensitive target through budget", () => {
-  const activity: ToolActivity = {
-    toolName: "subagent",
-    inputSummary: "reading config",
-    child: { toolName: "bash", inputSummary: "cat secret-token.yaml" },
-  };
-  expect(renderActivityText(activity, 80)).toBe("bash (hidden)");
-  expect(renderActivityText(activity, 0)).toBe("");
-});
-
-test("renderActivityText handles very narrow budget gracefully", () => {
-  const activity: ToolActivity = {
-    toolName: "bash",
-    inputSummary: "bash: command",
-  };
-  const result = renderActivityText(activity, 5);
-  expect(result).toBeDefined();
-  expect(result?.length).toBeLessThanOrEqual(5);
-});
-
-test("renderActivityText truncates nested activity at narrow width", () => {
-  const activity: ToolActivity = {
-    toolName: "subagent",
-    inputSummary: "subagent: build-task-with-long-description",
-    child: {
-      toolName: "bash",
-      inputSummary: "bash: make-build-with-verbose-output",
-    },
-  };
-  const result = renderActivityText(activity, 40);
-  expect(result).toBeDefined();
-  expect(result?.length).toBeLessThanOrEqual(40);
-  expect(result).toContain("build-task-with-long-description");
-  expect(result).toContain("bash");
-  expect(result).not.toContain("subagent:");
-  expect(result).not.toContain("make-build-with-verbose-output");
-});
-
-test("sensitive target protection preserves tool and shows hidden", () => {
-  const activity: ToolActivity = {
-    toolName: "subagent",
-    inputSummary: "reading config",
-    child: {
-      toolName: "bash",
-      inputSummary: "bash: cat secret-token.yaml",
-    },
-  };
-  const result = renderActivityText(activity, 80);
-  expect(result).toBe("bash (hidden)");
 });
 
 test("renderToolActivity retains existing 120 character truncation for stored previews", () => {
@@ -1247,6 +1190,36 @@ describe("formatUsageTreePieces text views", () => {
       lines.some((line) => line.includes("done") && line.includes("2.5s")),
     ).toBe(true);
   });
+  test("uses hour-minute live durations and settled minute durations in tree rows", () => {
+    const running = node({
+      agent: "build",
+      instanceName: "live-hour",
+      id: "live-hour-1",
+      status: "running",
+      startedAt: 1000,
+    });
+    const settled = node({
+      agent: "fix",
+      instanceName: "settled-hour",
+      id: "settled-hour-1",
+      startedAt: 500,
+      durationMs: 3_600_000,
+    });
+    const root = node({
+      agent: "root",
+      instanceName: "top",
+      id: "root-hour-1",
+      status: "running",
+      startedAt: 0,
+      children: [running, settled],
+    });
+    const lines = usageTreeLines(root, {
+      includeRoot: true,
+      now: 3_601_000,
+    });
+    expect(lines).toContain("  ⟳ build live-hour · 1h 0m");
+    expect(lines).toContain("  ✓ fix settled-hour · 60m 0s");
+  });
   test("omits duration when terminal duration unavailable", () => {
     const noDuration = node({
       agent: "build",
@@ -1887,6 +1860,11 @@ describe("T-002 innermost activity and tool-free thinking", () => {
       toolName: "grep",
       inputSummary: "   ",
     },
+    {
+      name: "drops a target that unwraps to whitespace",
+      toolName: "bash",
+      inputSummary: "bash: ` `",
+    },
   ])("$name", ({ toolName, inputSummary }) => {
     expect(renderActivityText({ toolName, inputSummary }, 80)).toBe(toolName);
   });
@@ -1906,6 +1884,15 @@ describe("T-002 innermost activity and tool-free thinking", () => {
     ).toBe("read /etc/hosts");
   });
 
+  test("collapses line breaks and whitespace runs inside a target", () => {
+    expect(
+      renderActivityText(
+        { toolName: "bash", inputSummary: "bash: echo one\n  echo two" },
+        80,
+      ),
+    ).toBe("bash echo one echo two");
+  });
+
   test("keeps a flattened summary starting with a delimiter as the tool", () => {
     expect(
       renderActivityText({ toolName: "tool", inputSummary: ": leftover" }, 80),
@@ -1918,45 +1905,53 @@ describe("T-002 innermost activity and tool-free thinking", () => {
     ).toBe("tool");
   });
 
-  test("renders a subagent summary with an empty agent as a plain tool", () => {
-    expect(
-      renderActivityText(
-        { toolName: "subagent", inputSummary: "subagent: " },
-        80,
-      ),
-    ).toBe("subagent");
-  });
+  test.each([
+    { summary: "an empty agent", inputSummary: "subagent: " },
+    { summary: "another tool's preview", inputSummary: "bash: scan src" },
+    {
+      summary: "another tool's preview quoting an agent",
+      inputSummary: "bash: grep subagent: build",
+    },
+  ])(
+    "renders a subagent summary with $summary as a plain tool",
+    ({ inputSummary }) => {
+      expect(
+        renderActivityText({ toolName: "subagent", inputSummary }, 80),
+      ).toBe("subagent");
+    },
+  );
 
-  test("renders delegate without tool as thinking", () => {
-    expect(
-      renderActivityText(
-        {
-          toolName: "subagent",
-          inputSummary: "subagent: build",
-          instanceName: "swift-harbor",
-        },
-        80,
-      ),
-    ).toBe("build swift-harbor › thinking");
-  });
-
-  test("renders nested delegate without tool with ellipsis thinking", () => {
-    expect(
-      renderActivityText(
-        {
-          toolName: "subagent",
-          inputSummary: "subagent: outer",
-          instanceName: "outer-inst",
-          child: {
-            toolName: "subagent",
-            inputSummary: "subagent: inner",
-            instanceName: "inner-inst",
+  test.each<{ hop: string; outer: ToolActivity }>([
+    {
+      hop: "a named agent",
+      outer: {
+        toolName: "subagent",
+        inputSummary: "subagent: outer",
+        instanceName: "outer-inst",
+      },
+    },
+    {
+      hop: "an unnamed delegation",
+      outer: { toolName: "subagent", inputSummary: "subagent" },
+    },
+  ])(
+    "renders delegate nested below $hop without tool with ellipsis thinking",
+    ({ outer }) => {
+      expect(
+        renderActivityText(
+          {
+            ...outer,
+            child: {
+              toolName: "subagent",
+              inputSummary: "subagent: inner",
+              instanceName: "inner-inst",
+            },
           },
-        },
-        80,
-      ),
-    ).toBe("… › inner inner-inst › thinking");
-  });
+          80,
+        ),
+      ).toBe("… › inner inner-inst › thinking");
+    },
+  );
 
   test("keeps root tool and target roles when the target contains a separator", () => {
     expect(
@@ -2042,7 +2037,7 @@ describe("T-002 innermost activity and tool-free thinking", () => {
       ordinal: 2,
       child: { toolName: "bash", inputSummary: "bash: secret-value" },
     };
-    const snapshot = JSON.parse(JSON.stringify(activity));
+    const snapshot = structuredClone(activity);
     renderActivityText(activity, 10);
     expect(activity).toEqual(snapshot);
   });
@@ -2065,21 +2060,128 @@ describe("T-002 innermost activity and tool-free thinking", () => {
   });
 });
 
+describe("activity lineage projection", () => {
+  test.each([
+    {
+      name: "runs a tool",
+      activity: { toolName: "bash", inputSummary: "bash: ls" },
+      expected: { kind: "tool" as const, tool: "bash", target: "ls" },
+    },
+    {
+      name: "reports no activity",
+      activity: undefined,
+      expected: { kind: "thinking" as const },
+    },
+    {
+      name: "runs a bare unnamed subagent",
+      activity: { toolName: "subagent", inputSummary: "subagent" },
+      expected: { kind: "tool" as const, tool: "subagent" },
+    },
+  ])("names no delegate when the root $name", ({ activity, expected }) => {
+    expect(describeActivity(activity)).toEqual(expected);
+  });
+
+  test("places a direct named delegate at level 2 without a parent agent", () => {
+    expect(
+      describeActivity({
+        toolName: "subagent",
+        inputSummary: "subagent: explorer",
+        instanceName: "able-fox",
+        ordinal: 2,
+        child: { toolName: "bash", inputSummary: "bash: ls" },
+      }),
+    ).toEqual({
+      kind: "tool",
+      tool: "bash",
+      target: "ls",
+      delegate: {
+        agent: "explorer",
+        instanceName: "able-fox",
+        ordinal: 2,
+        depth: 0,
+        level: 2,
+      },
+    });
+  });
+
+  test("advances levels only for named agents across unnamed hops", () => {
+    expect(
+      describeActivity({
+        toolName: "subagent",
+        inputSummary: "subagent: outer",
+        instanceName: "outer-fox",
+        child: {
+          toolName: "subagent",
+          inputSummary: "subagent",
+          child: {
+            toolName: "subagent",
+            inputSummary: "subagent: inner",
+            instanceName: "inner-owl",
+            child: { toolName: "bash", inputSummary: "bash: test" },
+          },
+        },
+      }),
+    ).toMatchObject({
+      kind: "tool",
+      tool: "bash",
+      delegate: { agent: "inner", level: 3, parentAgent: "outer" },
+    });
+  });
+
+  test("retains safe lineage for thinking and nested redaction", () => {
+    expect(
+      describeActivity({
+        toolName: "subagent",
+        inputSummary: "subagent: inner",
+        instanceName: "inner-owl",
+      }),
+    ).toMatchObject({
+      kind: "thinking",
+      delegate: { agent: "inner", level: 2 },
+    });
+
+    const activity: ToolActivity = {
+      toolName: "subagent",
+      inputSummary: "subagent: outer",
+      instanceName: "outer-fox",
+      child: {
+        toolName: "subagent",
+        inputSummary: "subagent: inner",
+        instanceName: "inner-owl",
+        child: { toolName: "tool", inputSummary: "secret-token" },
+      },
+    };
+    expect(describeActivity(activity)).toMatchObject({
+      kind: "hidden",
+      delegate: { agent: "inner", level: 3, parentAgent: "outer" },
+    });
+    expect(renderToolActivityPieces(activity, 80)).toEqual([
+      { role: "inferred", text: "(hidden)" },
+    ]);
+  });
+});
+
 describe("T-003 Protect, shorten, and bound activity targets", () => {
   function pathAnchors(cwd: string, home: string): PathAnchors {
     return { cwd: () => cwd, home: () => home };
   }
 
-  test("shortens single-token absolute path relative to cwd", () => {
-    const anchors = pathAnchors("/repo", "/home/user");
-    expect(
-      renderActivityText(
-        { toolName: "bash", inputSummary: "bash: /repo/src/file.ts" },
-        80,
-        anchors,
-      ),
-    ).toBe("bash src/file.ts");
-  });
+  test.each([
+    { target: "/repo/src/file.ts", shown: "src/file.ts" },
+    { target: "/repo/..cache/file.ts", shown: "..cache/file.ts" },
+  ])(
+    "shortens single-token absolute path $target relative to cwd",
+    ({ target, shown }) => {
+      const anchors = pathAnchors("/repo", "/home/user");
+      expect(
+        renderActivityText(
+          { toolName: "bash", inputSummary: `bash: ${target}` },
+          80,
+          anchors,
+        ),
+      ).toBe(`bash ${shown}`);
+    },
+  );
 
   test("maps cwd itself to dot and home itself to tilde", () => {
     const anchors = pathAnchors("/repo", "/home/user");
@@ -2162,6 +2264,12 @@ describe("T-003 Protect, shorten, and bound activity targets", () => {
       home: "/home/user",
       target: "/home/user/../etc/hosts",
     },
+    {
+      name: "keeps absolute target naming the parent of cwd",
+      cwd: "/repo/work",
+      home: "/home/user",
+      target: "/repo",
+    },
   ])("$name", ({ cwd, home, target }) => {
     const anchors = pathAnchors(cwd, home);
     expect(
@@ -2211,25 +2319,15 @@ describe("T-003 Protect, shorten, and bound activity targets", () => {
     ).toBe("bash cat /repo/file.ts --flag");
   });
 
-  test("preserves protection through shortening and keeps bare tool target-free", () => {
-    const anchors = pathAnchors("/repo", "/home/user");
+  test("hides a target whose sensitive directory shortening would remove", () => {
+    const anchors = pathAnchors("/srv/secret-repo", "/home/user");
     expect(
       renderActivityText(
-        {
-          toolName: "bash",
-          inputSummary: "bash: /repo/secret-token.yaml",
-        },
+        { toolName: "bash", inputSummary: "bash: /srv/secret-repo/notes.txt" },
         80,
         anchors,
       ),
     ).toBe("bash (hidden)");
-    expect(
-      renderActivityText(
-        { toolName: "bash", inputSummary: "bash" },
-        80,
-        anchors,
-      ),
-    ).toBe("bash");
   });
 
   test("applies complete width bounds to hidden text", () => {
@@ -2260,14 +2358,17 @@ describe("T-003 Protect, shorten, and bound activity targets", () => {
     expect(result.startsWith("bash ")).toBe(true);
   });
 
-  test("retains head for non-path targets", () => {
+  test.each([
+    { target: "this-is-a-very-long-command-argument", head: "this-is" },
+    { target: "grep -rn pattern src/output/file.ts", head: "grep -rn" },
+  ])("retains head for non-path target $target", ({ target, head }) => {
     const activity: ToolActivity = {
       toolName: "bash",
-      inputSummary: "bash: this-is-a-very-long-command-argument",
+      inputSummary: `bash: ${target}`,
     };
     const result = renderActivityText(activity, 20);
     expect(result.length).toBeLessThanOrEqual(20);
-    expect(result).toContain("this-is");
+    expect(result).toContain(head);
     expect(result).toMatch(/…$/);
   });
 
@@ -2305,6 +2406,15 @@ describe("T-003 Protect, shorten, and bound activity targets", () => {
     );
   });
 
+  test("keeps a target filling the budget exactly unclipped", () => {
+    expect(
+      renderActivityText(
+        { toolName: "bash", inputSummary: "bash: ls -la" },
+        11,
+      ),
+    ).toBe("bash ls -la");
+  });
+
   test("truncates whole line only after dropping target", () => {
     const activity: ToolActivity = {
       toolName: "bash-long-tool-name-that-keeps-going",
@@ -2331,17 +2441,6 @@ describe("T-003 Protect, shorten, and bound activity targets", () => {
     expect(visibleWidth(combiningResult)).toBeLessThanOrEqual(20);
   });
 
-  test("handles zero and narrow budgets without overflow", () => {
-    expect(
-      renderActivityText({ toolName: "bash", inputSummary: "bash: ls" }, 0),
-    ).toBe("");
-    const narrow = renderActivityText(
-      { toolName: "bash", inputSummary: "bash: ls" },
-      5,
-    );
-    expect(narrow.length).toBeLessThanOrEqual(5);
-  });
-
   test("never leaks sensitive targets through shortening or overflow", () => {
     const anchors = pathAnchors("/repo", "/home/user");
     const activity: ToolActivity = {
@@ -2361,7 +2460,7 @@ describe("T-003 Protect, shorten, and bound activity targets", () => {
       toolName: "bash",
       inputSummary: "bash: /repo/src/file.ts",
     };
-    const snapshot = JSON.parse(JSON.stringify(activity));
+    const snapshot = structuredClone(activity);
     renderActivityText(activity, 10, anchors);
     expect(activity).toEqual(snapshot);
     expect(
@@ -2477,7 +2576,7 @@ describe("T-003 Protect, shorten, and bound activity targets", () => {
   });
 });
 
-describe("renderToolActionPieces", () => {
+describe("actionPiece", () => {
   test.each([
     {
       name: "drops tool arguments and target path",
@@ -2485,7 +2584,7 @@ describe("renderToolActionPieces", () => {
         toolName: "bash",
         inputSummary: "bash: rm -rf /tmp/some.txt",
       },
-      expected: [{ role: "tool", text: "bash" }],
+      expected: { role: "tool", text: "bash" },
     },
     {
       name: "extracts tool name from flattened tool hop with target",
@@ -2493,7 +2592,7 @@ describe("renderToolActionPieces", () => {
         toolName: "tool",
         inputSummary: "read: /etc/hosts",
       },
-      expected: [{ role: "tool", text: "read" }],
+      expected: { role: "tool", text: "read" },
     },
     {
       name: "keeps non-sensitive flattened tool hop without separator",
@@ -2501,12 +2600,17 @@ describe("renderToolActionPieces", () => {
         toolName: "tool",
         inputSummary: "grep",
       },
-      expected: [{ role: "tool", text: "grep" }],
+      expected: { role: "tool", text: "grep" },
+    },
+    {
+      name: "keeps the generic name of a flattened tool hop without a summary",
+      activity: { toolName: "tool" },
+      expected: { role: "tool", text: "tool" },
     },
     {
       name: "renders thinking for undefined activity",
       activity: undefined,
-      expected: [{ role: "inferred", text: "thinking" }],
+      expected: { role: "inferred", text: "thinking" },
     },
     {
       name: "renders thinking for subagent-only leaf",
@@ -2516,7 +2620,7 @@ describe("renderToolActionPieces", () => {
         instanceName: "swift-otter",
         ordinal: 2,
       },
-      expected: [{ role: "inferred", text: "thinking" }],
+      expected: { role: "inferred", text: "thinking" },
     },
     {
       name: "renders hidden for redacted placeholder",
@@ -2524,7 +2628,7 @@ describe("renderToolActionPieces", () => {
         toolName: "bash",
         inputSummary: REDACTED_PLACEHOLDER,
       },
-      expected: [{ role: "inferred", text: "(hidden)" }],
+      expected: { role: "inferred", text: "(hidden)" },
     },
     {
       name: "renders hidden for argument-free sensitive flattened hop",
@@ -2532,7 +2636,15 @@ describe("renderToolActionPieces", () => {
         toolName: "tool",
         inputSummary: "secret-token",
       },
-      expected: [{ role: "inferred", text: "(hidden)" }],
+      expected: { role: "inferred", text: "(hidden)" },
+    },
+    {
+      name: "keeps the tool name of a flattened hop with a sensitive target",
+      activity: {
+        toolName: "tool",
+        inputSummary: "bash: cat secret-token.yaml",
+      },
+      expected: { role: "tool", text: "bash" },
     },
     {
       name: "omits sensitive target while keeping named tool",
@@ -2540,7 +2652,7 @@ describe("renderToolActionPieces", () => {
         toolName: "bash",
         inputSummary: "bash: cat secret-token.yaml",
       },
-      expected: [{ role: "tool", text: "bash" }],
+      expected: { role: "tool", text: "bash" },
     },
     {
       name: "collapses nested delegate chain to leaf tool action",
@@ -2559,7 +2671,7 @@ describe("renderToolActionPieces", () => {
           },
         },
       },
-      expected: [{ role: "tool", text: "bash" }],
+      expected: { role: "tool", text: "bash" },
     },
     {
       name: "collapses nested delegate chain to thinking when leaf is delegate",
@@ -2573,55 +2685,14 @@ describe("renderToolActionPieces", () => {
           instanceName: "inner-owl",
         },
       },
-      expected: [{ role: "inferred", text: "thinking" }],
+      expected: { role: "inferred", text: "thinking" },
     },
   ] satisfies {
     name: string;
     activity: ToolActivity | undefined;
-    expected: DisplayPiece[];
+    expected: DisplayPiece;
   }[])("$name", ({ activity, expected }) => {
-    expect(renderToolActionPieces(activity, 80)).toEqual(expected);
-  });
-
-  test.each([0, -1, -5])(
-    "returns empty array for nonpositive budget %p",
-    (maxChars) => {
-      expect(
-        renderToolActionPieces(
-          { toolName: "bash", inputSummary: "bash: ls" },
-          maxChars,
-        ),
-      ).toEqual([]);
-      expect(renderToolActionPieces(undefined, maxChars)).toEqual([]);
-    },
-  );
-
-  test.each([
-    {
-      name: "clips tool name with ellipsis",
-      activity: { toolName: "bash", inputSummary: "bash: ls -la" },
-      maxChars: 3,
-      expected: [{ role: "tool", text: "ba…" }],
-    },
-    {
-      name: "clips thinking with ellipsis",
-      activity: undefined,
-      maxChars: 5,
-      expected: [{ role: "inferred", text: "thin…" }],
-    },
-    {
-      name: "clips hidden placeholder with ellipsis",
-      activity: { toolName: "bash", inputSummary: REDACTED_PLACEHOLDER },
-      maxChars: 4,
-      expected: [{ role: "inferred", text: "(hi…" }],
-    },
-  ] satisfies {
-    name: string;
-    activity: ToolActivity | undefined;
-    maxChars: number;
-    expected: DisplayPiece[];
-  }[])("$name", ({ activity, maxChars, expected }) => {
-    expect(renderToolActionPieces(activity, maxChars)).toEqual(expected);
+    expect(actionPiece(describeActivity(activity))).toEqual(expected);
   });
 
   test("skips process cwd and home lookups for absolute path targets", () => {
@@ -2629,57 +2700,19 @@ describe("renderToolActionPieces", () => {
     const homeSpy = spyOn(realOs, "homedir");
     try {
       expect(
-        renderToolActionPieces(
-          { toolName: "read", inputSummary: "read: /home/user/repo/file.ts" },
-          80,
+        actionPiece(
+          describeActivity({
+            toolName: "read",
+            inputSummary: "read: /home/user/repo/file.ts",
+          }),
         ),
-      ).toEqual([{ role: "tool", text: "read" }]);
+      ).toEqual({ role: "tool", text: "read" });
       expect(cwdSpy).not.toHaveBeenCalled();
       expect(homeSpy).not.toHaveBeenCalled();
     } finally {
       cwdSpy.mockRestore();
       homeSpy.mockRestore();
     }
-  });
-});
-
-describe("keepsActivityAction", () => {
-  const read: ToolActivity = {
-    toolName: "read",
-    inputSummary: "read: src/index.ts",
-  };
-  const nested: ToolActivity = {
-    toolName: "subagent",
-    inputSummary: "subagent: explorer",
-    instanceName: "able-fox",
-    child: { toolName: "bash", inputSummary: "bash: ls -la" },
-  };
-
-  test.each([
-    { name: "keeps a whole tool and target", activity: read, maxChars: 80 },
-    { name: "keeps a tail-clipped path target", activity: read, maxChars: 16 },
-    {
-      name: "keeps a head-clipped text target",
-      activity: { toolName: "bash", inputSummary: "bash: echo hello world" },
-      maxChars: 12,
-    },
-    { name: "keeps a tool whose target dropped", activity: read, maxChars: 4 },
-    { name: "keeps whole thinking", activity: undefined, maxChars: 8 },
-  ])("$name as its action", ({ activity, maxChars }) => {
-    expect(
-      keepsActivityAction(renderToolActivityPieces(activity, maxChars)),
-    ).toBe(true);
-  });
-
-  test.each([
-    { name: "a cut tool name", activity: read, maxChars: 3 },
-    { name: "cut thinking", activity: undefined, maxChars: 5 },
-    { name: "a cut delegate lead", activity: nested, maxChars: 5 },
-    { name: "an empty fit", activity: read, maxChars: 0 },
-  ])("rejects $name as a lost action", ({ activity, maxChars }) => {
-    expect(
-      keepsActivityAction(renderToolActivityPieces(activity, maxChars)),
-    ).toBe(false);
   });
 });
 
@@ -3008,13 +3041,9 @@ describe("formatUsageTreePieces structural projection", () => {
       children: [running],
     });
     jest.setSystemTime(5500);
-    try {
-      const rows = formatUsageTreePieces(root);
-      expect(rows[0]?.filter((p) => p.role === "metadata")).toEqual([
-        { role: "metadata", text: "4s" },
-      ]);
-    } finally {
-      jest.useRealTimers();
-    }
+    const rows = formatUsageTreePieces(root);
+    expect(rows[0]?.filter((p) => p.role === "metadata")).toEqual([
+      { role: "metadata", text: "4s" },
+    ]);
   });
 });

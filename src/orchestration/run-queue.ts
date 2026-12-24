@@ -1,5 +1,6 @@
 import type { ProgressStatus } from "../progress/progress-state.js";
 import { errorMessageOf } from "../shared/errors.js";
+import { plural } from "../shared/plural.js";
 
 export type QueueLaunchResult =
   | { kind: "started" }
@@ -25,12 +26,18 @@ export function queueNotify(ui: QueueUi | undefined): QueueNotify {
 export interface QueuedTask {
   agentName: string;
   task: string;
-  launch: () => Promise<QueueLaunchResult>;
+  launch: (onRootCreated: () => void) => Promise<QueueLaunchResult>;
 }
 
-export interface DroppedQueueSnapshot {
-  readonly count: number;
-  readonly droppedAt: number;
+/** Queue totals a batch projection compares between its opening and now. */
+export interface RunQueueSnapshot {
+  /** Waiting tasks plus launches yet to create their root. */
+  readonly pendingCount: number;
+  readonly launchInFlight: boolean;
+  /** Tasks dropped this session. */
+  readonly droppedCount: number;
+  /** Time of the latest drop or launch settlement; 0 before the first. */
+  readonly lastEventAt: number;
 }
 
 export interface RunQueueSettlement {
@@ -40,8 +47,14 @@ export interface RunQueueSettlement {
   notify: QueueNotify;
 }
 
+interface LaunchAttempt {
+  rootCreated: boolean;
+}
+
 const queuedTasks: QueuedTask[] = [];
-let lastDropped: DroppedQueueSnapshot | undefined;
+const launchesInFlight = new Set<LaunchAttempt>();
+let droppedCount = 0;
+let lastEventAt = 0;
 
 function drainQueuedTasks(): QueuedTask[] {
   return queuedTasks.splice(0, queuedTasks.length);
@@ -58,21 +71,30 @@ export function listQueuedTasks(): readonly QueuedTask[] {
   return [...queuedTasks];
 }
 
-/** Returns the most recent dropped-queue snapshot, if any. */
-export function getLastDroppedQueue(): DroppedQueueSnapshot | undefined {
-  return lastDropped;
-}
-
-/** Empties the queue, clears the last drop snapshot, and returns the removed task count. */
+/** Empties the queue and returns the removed task count. */
 export function clearQueuedTasks(): number {
-  lastDropped = undefined;
   return drainQueuedTasks().length;
 }
 
 /** Clears module state for fresh test isolation. */
 export function resetRunQueue(): void {
   queuedTasks.length = 0;
-  lastDropped = undefined;
+  launchesInFlight.clear();
+  droppedCount = 0;
+  lastEventAt = 0;
+}
+
+export function getRunQueueSnapshot(): RunQueueSnapshot {
+  let pendingCount = queuedTasks.length;
+  for (const attempt of launchesInFlight) {
+    if (!attempt.rootCreated) pendingCount += 1;
+  }
+  return {
+    pendingCount,
+    launchInFlight: launchesInFlight.size > 0,
+    droppedCount,
+    lastEventAt,
+  };
 }
 
 /** Reports launch rejections a user must see; silent for started/completed. */
@@ -95,10 +117,8 @@ function formatDroppedNotice(
   agentName: string,
   reason: DropReason,
 ): string {
-  const count = dropped.length;
-  const noun = count === 1 ? "task" : "tasks";
   const agents = dropped.map((task) => task.agentName).join(", ");
-  return `Dropped ${count} queued ${noun} after ${agentName} ${reason}: ${agents}.`;
+  return `Dropped ${plural(dropped.length, "queued task")} after ${agentName} ${reason}: ${agents}.`;
 }
 
 function warnDropped(
@@ -108,8 +128,23 @@ function warnDropped(
   notify: QueueNotify,
 ): void {
   if (dropped.length === 0) return;
-  lastDropped = { count: dropped.length, droppedAt: Date.now() };
+  droppedCount += dropped.length;
+  lastEventAt = Date.now();
   notify(formatDroppedNotice(dropped, agentName, reason), "warning");
+}
+
+/** Runs one launch, counting it as in flight until it settles. */
+async function trackLaunch(task: QueuedTask): Promise<QueueLaunchResult> {
+  const attempt: LaunchAttempt = { rootCreated: false };
+  launchesInFlight.add(attempt);
+  try {
+    return await task.launch(() => {
+      attempt.rootCreated = true;
+    });
+  } finally {
+    launchesInFlight.delete(attempt);
+    lastEventAt = Date.now();
+  }
 }
 
 async function launchQueuedTask(
@@ -117,7 +152,7 @@ async function launchQueuedTask(
   notify: QueueNotify,
 ): Promise<void> {
   try {
-    const result = await task.launch();
+    const result = await trackLaunch(task);
     if (result.kind === "started") return;
     notifyLaunchRejection(notify, task.agentName, result.kind);
   } catch (error) {
@@ -127,14 +162,14 @@ async function launchQueuedTask(
 }
 
 /**
- * Settles a non-empty session queue after one root job leaves the registry.
+ * Settles the session queue after one root job leaves the registry; an empty
+ * queue stays silent.
  *
  * A successful drain schedules one next-tick launch of the still-pending head.
  * Any other status clears the queue and warns with dropped agent names in
  * FIFO order.
  */
 export function settleRunQueue(settlement: RunQueueSettlement): void {
-  if (queuedTasks.length === 0) return;
   const { status, drained, agentName, notify } = settlement;
   if (status === "success") {
     if (!drained) return;

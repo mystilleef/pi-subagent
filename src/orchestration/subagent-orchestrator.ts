@@ -487,7 +487,6 @@ type PrepareSubagentJobResult =
       instanceName: string;
       makeStartedDetails: DetailsBuilder;
       requestProgressRender: () => void;
-      hostOnUpdate?: AgentToolUpdateCallback<SubagentDetails> | undefined;
     }
   | { kind: "not_found"; makeDetails: DetailsBuilder }
   | { kind: "cancelled"; makeDetails: DetailsBuilder };
@@ -530,6 +529,8 @@ function confirmProjectAgentRun(
 export interface SubagentLaunchOptions {
   /** Project agents directory explicitly approved for this launch. */
   approvedProjectDir?: string | undefined;
+  /** Internal queue observer called when this launch creates its root. */
+  onRootCreated?: (() => void) | undefined;
   /**
    * Launch-local discovery cache. Queued launches pass a fresh map so
    * drain-time target and collision lookups read current agent files without
@@ -752,6 +753,7 @@ async function prepareSubagentJob(
         instanceName,
         initialOrdinal,
       );
+    options?.onRootCreated?.();
     createProgressState(
       requestId,
       params.agent,
@@ -794,7 +796,6 @@ async function prepareSubagentJob(
       instanceName,
       makeStartedDetails: makeSnapshotDetails,
       requestProgressRender,
-      hostOnUpdate,
     };
   } catch (error) {
     failStartedJob(ctx, job, error, openedUsageAccount, options);
