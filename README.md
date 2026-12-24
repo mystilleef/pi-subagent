@@ -202,7 +202,7 @@ the `/run-after` queue.
   read `62m 5s`, except the frozen widget clock.
 - **Narrow terminals:** each side drops its least important parts, then
   clips with `…`.
-  - The right side shortens the hint, then drops agents, hint, level,
+  - The right side shortens, then drops the hint before agents, level,
     and clock until the left side gets 32 columns. Names on the left
     never move it.
   - A running job drops its nickname, parent, quiet time, then action.
@@ -490,6 +490,10 @@ or Tailscale network) and forward the envelope to the mobile app:
   allow `debug: true` or `/run --debug` to include sanitized child
   messages, termination internals, and `stderr`; unset values keep
   non-debug detail behavior.
+- `PI_SUBAGENT_JOBS_HINT`: hint in the jobs widget (`/jobs live` or
+  `<key> jobs`). Default enabled; exact `0` hides it without affecting
+  `/jobs live`, `PI_SUBAGENT_JOBS_KEY`, or fullscreen clicks. Every other
+  value, including unset, shows it.
 - `PI_SUBAGENT_JOBS_WIDGET`: auto-showing jobs widget above the editor.
   Default enabled; exact `0` disables only the widget while `/jobs live`
   and `PI_SUBAGENT_JOBS_KEY` stay available. Every other value, including
