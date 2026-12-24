@@ -149,47 +149,83 @@ the `/run-after` queue.
 
 ### Live jobs widget and inspector
 
-- **Visibility:** Pi shows the widget above the editor once a job in the
-  latest batch still runs `5 s` after that batch opened. When the last job
-  settles, a one-row summary stays for `15 s`. Batches shorter than `5 s`
-  never show.
-- **Latest batch:** jobs launched during one continuous busy stretch,
-  opening at the first launch after idle and retaining settled jobs until
-  the next stretch.
-- **Layout:** a colored left bar (`▎`) marks the most severe state. One
-  running job without errors, cancellations, or queued tasks takes one
-  row. Every other active batch takes two: counts, clock, and hint above,
-  jobs below.
-- **Job order:** errors, cancelled jobs, runners at `80%` context or more,
-  then other runners by start time. Jobs that don't fit collapse into
-  `+<N> more`.
-- **Signals:**
-  - `q:<N>`: tasks waiting in the `/run-after` queue.
-  - `dropped <N> queued`: queued tasks this batch dropped.
-  - `↳<N>`: descendant `subagents` of that job.
-  - `<pct>% ctx`: context use, shown from `80%`.
-  - `quiet <elapsed>`: time since the last update, shown from `30 s`. Long
-    tool calls and model turns also go quiet, so it signals no fault.
-- **Activity:** shows the tool name, `thinking`, or `(hidden)`, never
-  arguments or paths.
-- **Narrow terminals:** each row drops its least important parts first,
-  and long errors shorten before other jobs disappear.
+```text
+▎ scout › explorer able-fox → bash  ⟳1 ○3 · 2 agents │ ↳2 │   1m 5s │ /jobs live
+▎ starting                          ✓1 ○3 · 0 agents │ ↳- │   1m 5s │ /jobs live
+▎ failed: review bold-owl · dropped 2 queued        ✓1 ✗1 │   1m 9s │ /jobs live
+```
+
+- **Latest batch:** every job launched from idle until no job runs and
+  no queued task waits or starts. `/run-after` handoffs keep the batch,
+  its counts, and its clock. Settled jobs stay in it until the next
+  batch opens.
+- **Visibility:** the widget takes one row over the editor, from `5 s`
+  into a batch until `15 s` after it ends or another opens. Batches
+  shorter than `5 s` never show.
+- **Left bar (`▎`):** marks the most severe state: error, warning,
+  running, cancelled, then success. Running jobs at `80%` context or
+  more warn, as do dropped tasks once the batch ends.
+- **Running job:** `<parent> › <agent> #<n> <nickname> → <action>`
+  follows the oldest running job until it settles, then the next oldest.
+  - It names the innermost agent at work, after the agent that called
+    it. The job's own agent shows no parent, and `#<n>` starts at `#2`.
+  - Among parallel calls, the oldest running child agent leads, then the
+    oldest other tool. After the last call ends, the calling agent shows
+    `thinking`. Progress cards follow the same calls.
+  - The action shows the tool name, `thinking`, or `(hidden)`, never
+    arguments or paths.
+  - `quiet <elapsed>` follows after `30 s` without an update from the
+    job. Long tool calls and model turns also go quiet, so it signals no
+    fault.
+- **No running job:** `starting` shows while a queued task waits or
+  starts. An ended batch shows its outcome:
+  - `failed: <agent> #<n> <nickname> (<reason>)` for the first job to
+    fail, else `cancelled` after any cancellation, else `done`.
+  - `dropped <N> queued`: queued tasks Pi dropped during the batch.
+- **Batch summary:** the right side shows these signals in order.
+  Symbols with zero counts stay hidden, and large numbers shorten, as in
+  `1.0k`.
+  - `!<N>`: running jobs at `80%` context or more, also counted in `⟳`.
+  - `✓<N>`, `✗<N>`, `⊘<N>`, `⟳<N>`: succeeded, failed, cancelled, and
+    running jobs.
+  - `○<N>`: queued tasks waiting or starting.
+  - `<N> agents`: running jobs plus their running descendants, hidden
+    once the batch ends.
+  - `↳<N>`: nesting level of the agent on the left, from `1` for the
+    job's own agent. Shows `↳-` without a running job and hides once the
+    batch ends.
+  - Clock: time since the batch's first launch, frozen once the batch
+    ends.
+  - `/jobs live`, or `<key> jobs` with `PI_SUBAGENT_JOBS_KEY` set.
+- **Long durations:** running times of one hour or more read `1h 2m` in
+  the widget, progress cards, `/jobs`, and `/stats <run>`. Settled times
+  read `62m 5s`, except the frozen widget clock.
+- **Narrow terminals:** each side drops its least important parts, then
+  clips with `…`.
+  - The right side shortens the hint, then drops agents, hint, level,
+    and clock until the left side gets 32 columns. Names on the left
+    never move it.
+  - A running job drops its nickname, parent, quiet time, then action.
+  - An ended batch shortens the failure reason, drops it, then drops the
+    outcome before the dropped-task notice.
 - **Inspector:** `/jobs live`, the optional `PI_SUBAGENT_JOBS_KEY`
-  shortcut, or a fullscreen click on the widget opens one focused
+  shortcut, or clicking the widget in fullscreen mode opens one focused
   overlay. The overlay shows shared batch counts and every expanded
-  progress card in start order, including settled and result-posted jobs,
-  and blocks editor input while open. Before any batch, Pi notifies
+  progress card, including result-posted jobs, and blocks editor input
+  while open. Running jobs lead in start order, then settled jobs from
+  newest to oldest settlement. Before any batch, Pi notifies
   `No /run jobs in this session.`.
-- **Fullscreen click:** in fullscreen mode, a primary-button click on the
-  widget opens the inspector. Other buttons and mouse events never
-  open it, and regular mode leaves mouse input to the terminal.
+- **Fullscreen click:** in fullscreen mode, clicking the widget with the
+  primary button opens the inspector. Other buttons and mouse events
+  never open it, and regular mode leaves mouse input to the terminal.
 - **Keyboard controls:** inside the focused inspector,
-  `tui.select.up`/`tui.select.down` (default `up`/`down`) scroll one row,
-  `tui.select.pageUp`/`tui.select.pageDown` (default `pageUp`/`pageDown`)
-  scroll one visible page, and the mouse wheel scrolls by its delta in
-  fullscreen mode. Header plus content caps at 80% of terminal rows, with
-  the header fixed. `tui.select.cancel` (default `Escape` or `ctrl+c`) or
-  the user key closes the overlay and restores editor access.
+  `tui.select.up`/`tui.select.down` (default `up`/`down`) scroll one
+  row, `tui.select.pageUp`/`tui.select.pageDown` (default
+  `pageUp`/`pageDown`) scroll one visible page, and the mouse wheel
+  scrolls by its delta in fullscreen mode. Header plus content caps at
+  80% of terminal rows, with the header fixed. `tui.select.cancel`
+  (default `Escape` or `ctrl+c`) or the user key closes the overlay and
+  restores editor access.
 
 ---
 
