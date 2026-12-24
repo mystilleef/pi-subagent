@@ -1,3 +1,5 @@
+import { SUBAGENT_TOOL_NAME } from "../shared/types.js";
+
 const TERMINAL_SENTENCE_MAX_CHARS = 100;
 
 export function normalizeSummaryValue(value: string): string {
@@ -74,12 +76,22 @@ export function normalizeAndTruncate(
   return truncateText(normalizeSummaryValue(text), limit);
 }
 
+/** Readers take a delegation's target as its agent, so no other text fits. */
+function extractPreviewTarget(
+  toolName: string,
+  args: Record<string, unknown>,
+): string {
+  if (toolName !== SUBAGENT_TOOL_NAME) return extractSemanticToolTarget(args);
+  const agent = args["agent"];
+  return typeof agent === "string" ? agent : "";
+}
+
 export function makeToolPreview(
   toolName: string,
   args: Record<string, unknown> | undefined,
 ): string {
   if (!args || Object.keys(args).length === 0) return toolName;
-  const target = normalizeSummaryValue(extractSemanticToolTarget(args));
+  const target = normalizeSummaryValue(extractPreviewTarget(toolName, args));
   if (!target) return toolName;
   return normalizeAndTruncate(`${toolName}: ${target}`);
 }

@@ -571,6 +571,14 @@ test("makeToolPreview includes agent for subagent", () => {
   expect(preview).toBe("subagent: builder");
 });
 
+test.each([
+  { name: "no agent", args: { task: "Fix the parser" } },
+  { name: "a blank agent", args: { agent: " ", task: "Fix the parser" } },
+  { name: "a non-string agent", args: { agent: 1, name: "Fix" } },
+])("makeToolPreview renders subagent alone for $name", ({ args }) => {
+  expect(makeToolPreview("subagent", args)).toBe("subagent");
+});
+
 test("makeToolPreview uses query for web_search", () => {
   const preview = makeToolPreview("web_search", { query: "typescript" });
   expect(preview).toBe("web_search: typescript");
