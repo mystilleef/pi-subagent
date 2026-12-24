@@ -29,6 +29,7 @@ import { openJobsInspector } from "./output/jobs-inspector.js";
 import { installJobsLine } from "./output/jobs-line.js";
 import { renderSubagentCall, renderSubagentToolResult } from "./output/ui.js";
 import { renderSubagentProgress } from "./progress/progress.js";
+import { SUBAGENT_TOOL_NAME } from "./shared/types.js";
 import { extractPersistedUsageRun } from "./shared/usage-entry.js";
 
 export { SubagentParams };
@@ -135,7 +136,7 @@ export default function registerSubagentExtension(pi: ExtensionAPI) {
     handler: async (args, ctx) => statsCommandHandler(ctx, args),
   });
   pi.registerTool({
-    name: "subagent",
+    name: SUBAGENT_TOOL_NAME,
     label: "Subagent",
     description: "Delegate a task to a subagent with isolated context.",
     parameters: SubagentParams,

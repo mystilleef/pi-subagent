@@ -5,6 +5,35 @@
 
 import type { Message } from "@earendil-works/pi-ai";
 import type { SingleResult } from "./types.js";
+import { isPlainRecord } from "./usage-validation.js";
+
+/** Tool call fields a child message must carry; `arguments` stays unchecked. */
+interface ToolCallPart {
+  type: "toolCall";
+  id: string;
+  name: string;
+  arguments?: Record<string, unknown>;
+}
+
+export function isToolCallPart(part: unknown): part is ToolCallPart {
+  if (!isPlainRecord(part)) return false;
+  return (
+    part["type"] === "toolCall" &&
+    typeof part["id"] === "string" &&
+    typeof part["name"] === "string"
+  );
+}
+
+/** Well-formed tool calls of every assistant message, in call order. */
+export function extractToolCallParts(
+  messages: readonly Message[],
+): ToolCallPart[] {
+  return messages.flatMap((msg) => {
+    if (msg.role !== "assistant" || !Array.isArray(msg.content)) return [];
+    const parts: readonly unknown[] = msg.content;
+    return parts.filter(isToolCallPart);
+  });
+}
 
 export function findLastAssistantTextMessage(messages: Message[]): number {
   for (let i = messages.length - 1; i >= 0; i--) {

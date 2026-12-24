@@ -2,6 +2,9 @@ import type { Message } from "@earendil-works/pi-ai";
 import type { AgentScope } from "../agent/agents.js";
 import type { TerminationMetadata } from "../child/termination.js";
 
+/** Registered delegation tool name; child events and activity match on it. */
+export const SUBAGENT_TOOL_NAME = "subagent";
+
 export const TOOL_RESULT_FAILED_MESSAGE = "Subagent tool result failed.";
 
 export interface UsageStats {

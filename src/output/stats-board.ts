@@ -5,6 +5,7 @@ import {
   formatStatusCount,
 } from "../progress/progress-format.js";
 import { STATUS_COUNT_ORDER } from "../progress/progress-state.js";
+import { plural } from "../shared/plural.js";
 import type {
   AccountingRollup,
   AdditiveUsage,
@@ -21,7 +22,6 @@ import {
   formatTokens,
   joinSegments,
   makeSectionHeader,
-  plural,
   renderCard,
   type SubagentTheme,
 } from "./ui.js";

@@ -17,6 +17,7 @@ import {
   SEGMENT_SEPARATOR,
 } from "../progress/progress-format.js";
 import type { ProgressStatus } from "../progress/progress-state.js";
+import { plural } from "../shared/plural.js";
 import type {
   SubagentDetails,
   UsageInstanceNode,
@@ -51,10 +52,6 @@ export function formatSubagentTitle(
   );
 }
 
-export function plural(count: number, noun: string): string {
-  return `${count} ${noun}${count === 1 ? "" : "s"}`;
-}
-
 export function joinSegments(...segments: (string | undefined)[]): string {
   return segments.filter(Boolean).join(SEGMENT_SEPARATOR);
 }
@@ -70,13 +67,6 @@ export function formatTokens(count: number): string {
 }
 
 /**
- * Formats the plural-aware turn count string.
- */
-function formatTurns(turns: number): string {
-  return `${turns} turn${turns > 1 ? "s" : ""}`;
-}
-
-/**
  * Formats the footer for subagent result cards: model, turns, and self-only cost.
  * Omits context tokens, since header `% ctx` is the sole context figure, and
  * run segments, which belong to the tally.
@@ -84,7 +74,7 @@ function formatTurns(turns: number): string {
 export function formatResultFooter(usage: UsageStats, model?: string): string {
   const parts: string[] = [];
   if (model) parts.push(model);
-  if (usage.turns) parts.push(formatTurns(usage.turns));
+  if (usage.turns) parts.push(plural(usage.turns, "turn"));
   if (usage.cost) parts.push(formatCost(usage.cost));
   return parts.join(SEGMENT_SEPARATOR);
 }

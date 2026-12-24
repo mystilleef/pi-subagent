@@ -9,6 +9,7 @@ import type {
   ProgressStatus,
   SubagentProgressState,
 } from "../progress/progress-state.js";
+import { plural } from "../shared/plural.js";
 import type {
   SessionUsageQueryResult,
   UsageInstanceNode,
@@ -20,7 +21,6 @@ import {
   formatSessionHeader,
   formatSubagentTitle,
   makeSectionHeader,
-  plural,
   renderStatusCard,
   type StatusCardOptions,
   type SubagentTheme,
