@@ -82,16 +82,21 @@ class JobsLine implements Component {
       this.stopTimer();
       return [];
     }
+    const showHint = process.env.PI_SUBAGENT_JOBS_HINT !== "0";
     const row = renderRadarRow({
       theme: this.theme,
       available,
       now,
       batch,
       summary: summarizeBatch(batch.states, countRunningDescendants),
-      fullHint: this.userKey
-        ? rawKeyHint(this.userKey, "jobs")
-        : style(this.theme, "hint", "/jobs live"),
-      shortHint: style(this.theme, "hint", this.userKey ?? "/jobs"),
+      fullHint: !showHint
+        ? ""
+        : this.userKey
+          ? rawKeyHint(this.userKey, "jobs")
+          : style(this.theme, "hint", "/jobs live"),
+      shortHint: !showHint
+        ? ""
+        : style(this.theme, "hint", this.userKey ?? "/jobs"),
     });
     this.startTimer();
     return [row];

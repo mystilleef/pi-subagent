@@ -50,6 +50,7 @@ import {
   setupFixtureHooks,
   type WidgetComponent,
   waitForNextTick,
+  withEnv,
 } from "./fixtures.js";
 
 setupFixtureHooks(
@@ -1306,7 +1307,7 @@ describe("jobs line widget", () => {
     const liveForms = ({ full, short }: typeof KEYLESS): string[] => [
       `⟳1 · 1 agent | ↳1 |      5s${full}`,
       `⟳1 · 1 agent | ↳1 |      5s${short}`,
-      `⟳1 | ↳1 |      5s${short}`,
+      "⟳1 · 1 agent | ↳1 |      5s",
       "⟳1 | ↳1 |      5s",
       "⟳1 |      5s",
       "⟳1",
@@ -1362,15 +1363,76 @@ describe("jobs line widget", () => {
     test("dims the short key hint once the full hint no longer fits", () => {
       launchRoot("short-key-job", "scout", 1000);
       jest.setSystemTime(6000);
+      const fgCalls: Array<[string, string]> = [];
+      const trackingTheme: FakeTheme = {
+        ...makeMarkerTheme(),
+        fg: (color, text) => {
+          fgCalls.push([color, text]);
+          return text;
+        },
+      };
       const { line } = makeJobsLine({
-        theme: makeMarkerTheme(),
+        theme: trackingTheme,
         userKey: "alt+j",
       });
-      const right =
-        "<accent>⟳1</accent><dim> | </dim><dim>↳1</dim><dim> | </dim><dim>     5s</dim><dim> | </dim><dim>alt+j</dim>";
+      const right = "⟳1 · 1 agent | ↳1 |      5s | alt+j";
       // Bar prefix, reserved left side, and separating space.
       const narrowest = 2 + 32 + 1 + visibleWidth(right);
-      expect(line.render(narrowest)[0]).toEndWith(right);
+      expect(rightText(line, narrowest)).toBe(right);
+      expect(fgCalls).toContainEqual(["dim", "alt+j"]);
+    });
+
+    test.each([
+      {
+        name: "live without a key",
+        ended: false,
+        expected: "⟳1 · 1 agent | ↳1 |      5s",
+      },
+      {
+        name: "live with a key",
+        ended: false,
+        userKey: "alt+j" as const,
+        expected: "⟳1 · 1 agent | ↳1 |      5s",
+      },
+      {
+        name: "ended without a key",
+        ended: true,
+        expected: "✓1 |      5s",
+      },
+      {
+        name: "ended with a key",
+        ended: true,
+        userKey: "alt+j" as const,
+        expected: "✓1 |      5s",
+      },
+    ])(
+      "hides the hint without a trailing divider when PI_SUBAGENT_JOBS_HINT=0: $name",
+      ({ ended, userKey, expected }) => {
+        launchRoot("no-hint-job", "scout", 1000);
+        jest.setSystemTime(6000);
+        if (ended) finalizeProgressState("no-hint-job", "done");
+        const { line } = makeJobsLine(userKey ? { userKey } : {});
+        withEnv({ PI_SUBAGENT_JOBS_HINT: "0" }, () => {
+          expect(rightText(line, 120)).toBe(expected);
+        });
+      },
+    );
+
+    test.each([
+      { name: "unset", value: undefined },
+      { name: "empty", value: "" },
+      { name: "1", value: "1" },
+      { name: "false", value: "false" },
+      { name: "off", value: "off" },
+    ])("keeps the hint when PI_SUBAGENT_JOBS_HINT is $name", ({ value }) => {
+      launchRoot("show-hint-job", "scout", 1000);
+      jest.setSystemTime(6000);
+      const { line } = makeJobsLine();
+      withEnv({ PI_SUBAGENT_JOBS_HINT: value }, () => {
+        expect(rightText(line, 120)).toBe(
+          "⟳1 · 1 agent | ↳1 |      5s | /jobs live",
+        );
+      });
     });
 
     test.each([

@@ -16,6 +16,8 @@ process.env.PI_SUBAGENT_DESKTOP_NOTIFICATIONS = "0";
 // fake fetch.
 delete process.env["PI_SUBAGENT_WEBHOOK_URL"];
 
+// Tests never inherit a jobs hint opt-out from the host environment.
+delete process.env["PI_SUBAGENT_JOBS_HINT"];
 // Tests never inherit an opt-in shortcut key from the host environment.
 delete process.env["PI_SUBAGENT_JOBS_KEY"];
 // Tests never inherit a jobs line opt-out from the host environment.

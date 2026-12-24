@@ -61,7 +61,7 @@ type RightItem = "agents" | "level" | "clock" | "fullHint" | "shortHint";
 const RIGHT_FORMS: readonly (readonly RightItem[])[] = [
   ["agents", "level", "clock", "fullHint"],
   ["agents", "level", "clock", "shortHint"],
-  ["level", "clock", "shortHint"],
+  ["agents", "level", "clock"],
   ["level", "clock"],
   ["clock"],
 ];
@@ -113,8 +113,8 @@ function fitRight(input: RadarRowInput, level: number | undefined): string {
     agents: live ? `${SEGMENT_SEPARATOR}${metadata(agents)}` : "",
     level: live ? `${divider}${metadata(`${LEVEL_GLYPH}${level ?? "-"}`)}` : "",
     clock: `${divider}${metadata(clock.padStart(CLOCK_WIDTH))}`,
-    fullHint: `${divider}${input.fullHint}`,
-    shortHint: `${divider}${input.shortHint}`,
+    fullHint: input.fullHint ? `${divider}${input.fullHint}` : "",
+    shortHint: input.shortHint ? `${divider}${input.shortHint}` : "",
   };
   for (const form of RIGHT_FORMS) {
     const right = `${counts}${form.map((item) => items[item]).join("")}`;
