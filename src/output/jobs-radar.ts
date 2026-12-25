@@ -51,7 +51,7 @@ const PENDING_GLYPH = "○";
 const LEVEL_GLYPH = "↳";
 /** Columns a richer right form must leave for the left side. */
 const MIN_LEFT_WIDTH = 32;
-/** Widest live clock below 100 hours, such as `59m 59s` or `99h 59m`. */
+/** Widest live clock below 100 days, such as `59m 59s` or `99d 23h`. */
 const CLOCK_WIDTH = 7;
 const SHORT_REASON_WIDTH = 12;
 

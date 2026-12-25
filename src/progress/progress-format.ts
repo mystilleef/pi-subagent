@@ -78,36 +78,42 @@ export function formatDisplayIdentity(
     .join("");
 }
 
+const MINUTE_MS = 60_000;
+const HOUR_MS = 60 * MINUTE_MS;
+const DAY_MS = 24 * HOUR_MS;
+
 /**
- * Format a millisecond duration for compact display.
- * Renders sub-minute durations as decimal seconds (`45.2s`),
- * longer durations as minutes and whole seconds (`2m 15s`).
- *
- * Settled precision: terminal durations, result headers, `/stats`
- * aggregates, and notifications keep tenths below one minute.
+ * Two largest units of a duration of one minute or more: `2m 15s`, `1h 2m`,
+ * or `4d 4h`. Days cap the scale: months and years vary in length, and `m`
+ * already means minutes.
  */
-export function formatElapsed(ms: number): string {
-  if (ms < 60000) return `${(ms / 1000).toFixed(1)}s`;
-  const mins = Math.floor(ms / 60000);
-  const secs = Math.floor((ms % 60000) / 1000);
-  return `${mins}m ${secs}s`;
+function formatLargestUnits(ms: number): string {
+  if (ms >= DAY_MS)
+    return `${Math.floor(ms / DAY_MS)}d ${Math.floor((ms % DAY_MS) / HOUR_MS)}h`;
+  if (ms >= HOUR_MS)
+    return `${Math.floor(ms / HOUR_MS)}h ${Math.floor((ms % HOUR_MS) / MINUTE_MS)}m`;
+  return `${Math.floor(ms / MINUTE_MS)}m ${Math.floor((ms % MINUTE_MS) / 1000)}s`;
 }
 
 /**
- * Format a running duration: whole seconds below one minute, minutes and
- * whole seconds below one hour, then hours and whole minutes. Tenths flicker
- * on every render. Non-finite and non-positive inputs (clock skew) render
- * `0s`.
+ * Format a settled duration: decimal seconds below one minute (`45.2s`), then
+ * the two largest units. Terminal durations, result headers, `/stats`
+ * aggregates, and notifications use this precision.
+ */
+export function formatElapsed(ms: number): string {
+  if (ms < MINUTE_MS) return `${(ms / 1000).toFixed(1)}s`;
+  return formatLargestUnits(ms);
+}
+
+/**
+ * Format a running duration: whole seconds below one minute, since tenths
+ * flicker on every render, then the two largest units. Non-finite and
+ * non-positive inputs (clock skew) render `0s`.
  */
 export function formatLiveElapsed(ms: number): string {
   if (!Number.isFinite(ms) || ms <= 0) return "0s";
-  if (ms < 60000) return `${Math.floor(ms / 1000)}s`;
-  if (ms >= 3_600_000) {
-    const hours = Math.floor(ms / 3_600_000);
-    const minutes = Math.floor((ms % 3_600_000) / 60_000);
-    return `${hours}h ${minutes}m`;
-  }
-  return formatElapsed(ms);
+  if (ms < MINUTE_MS) return `${Math.floor(ms / 1000)}s`;
+  return formatLargestUnits(ms);
 }
 
 /** Context window fields shared by progress states and usage stats. */
@@ -134,9 +140,8 @@ export function formatContextPercent(state: ContextUsage): string {
  * Format the one-line activity statistics every status card header shows:
  * tool count, context window usage, and elapsed time.
  *
- * Settled by default (`formatElapsed`: tenths below one minute, then whole
- * minutes and seconds); pass `{ live: true }` for running headers
- * (`formatLiveElapsed`).
+ * Settled by default (`formatElapsed`: tenths below one minute); pass
+ * `{ live: true }` for running headers (`formatLiveElapsed`: whole seconds).
  *
  * @returns Single line, e.g. `"3 tools · 45% ctx · 12.3s"`
  */

@@ -160,21 +160,6 @@ test.each([
     elapsedMs: 2500,
     expected: "2.5s",
   },
-  {
-    name: "formatElapsed renders minutes and seconds for long durations",
-    elapsedMs: 90000,
-    expected: "1m 30s",
-  },
-  {
-    name: "formatElapsed keeps settled minutes at one hour",
-    elapsedMs: 3_600_000,
-    expected: "60m 0s",
-  },
-  {
-    name: "formatElapsed keeps settled minutes and seconds above one hour",
-    elapsedMs: 3_661_000,
-    expected: "61m 1s",
-  },
   { name: "formatElapsed renders 0s for zero", elapsedMs: 0, expected: "0.0s" },
 ])("$name", (row) => {
   expect(formatElapsed(row.elapsedMs)).toBe(row.expected);
@@ -184,33 +169,6 @@ test.each([
   { name: "floors zero", elapsedMs: 0, expected: "0s" },
   { name: "floors fractional", elapsedMs: 2500, expected: "2s" },
   { name: "floors just-below-minute", elapsedMs: 59_999, expected: "59s" },
-  { name: "keeps minute boundary", elapsedMs: 60_000, expected: "1m 0s" },
-  { name: "keeps minutes and seconds", elapsedMs: 90_000, expected: "1m 30s" },
-  {
-    name: "keeps just-below-hour minutes and seconds",
-    elapsedMs: 3_599_999,
-    expected: "59m 59s",
-  },
-  {
-    name: "uses hours and whole minutes at one hour",
-    elapsedMs: 3_600_000,
-    expected: "1h 0m",
-  },
-  {
-    name: "drops seconds above one hour",
-    elapsedMs: 3_723_000,
-    expected: "1h 2m",
-  },
-  {
-    name: "floors minutes just below the next hour",
-    elapsedMs: 7_199_999,
-    expected: "1h 59m",
-  },
-  {
-    name: "supports multi-digit hours",
-    elapsedMs: 360_600_000,
-    expected: "100h 10m",
-  },
   { name: "clamps negative to zero", elapsedMs: -500, expected: "0s" },
   { name: "clamps NaN to zero", elapsedMs: Number.NaN, expected: "0s" },
   {
@@ -223,10 +181,29 @@ test.each([
 });
 
 test.each([
-  { elapsedMs: 2500, live: "2s", settled: "2.5s" },
-  { elapsedMs: 3_600_000, live: "1h 0m", settled: "60m 0s" },
+  { elapsedMs: 60_000, expected: "1m 0s" },
+  { elapsedMs: 90_000, expected: "1m 30s" },
+  { elapsedMs: 3_599_999, expected: "59m 59s" },
+  { elapsedMs: 3_600_000, expected: "1h 0m" },
+  { elapsedMs: 3_723_000, expected: "1h 2m" },
+  { elapsedMs: 7_199_999, expected: "1h 59m" },
+  { elapsedMs: 86_399_999, expected: "23h 59m" },
+  { elapsedMs: 86_400_000, expected: "1d 0h" },
+  { elapsedMs: 360_600_000, expected: "4d 4h" },
+  { elapsedMs: 8_639_999_999, expected: "99d 23h" },
 ])(
-  "format header stats separates live and settled precision at $elapsedMs ms",
+  "renders the two largest units for live and settled $elapsedMs ms",
+  ({ elapsedMs, expected }) => {
+    expect(formatLiveElapsed(elapsedMs)).toBe(expected);
+    expect(formatElapsed(elapsedMs)).toBe(expected);
+  },
+);
+
+test.each([
+  { elapsedMs: 2500, live: "2s", settled: "2.5s" },
+  { elapsedMs: 3_600_000, live: "1h 0m", settled: "1h 0m" },
+])(
+  "format header stats renders live and settled durations at $elapsedMs ms",
   ({ elapsedMs, live, settled }) => {
     const running = {
       requestId: "req-live",
@@ -1190,7 +1167,7 @@ describe("formatUsageTreePieces text views", () => {
       lines.some((line) => line.includes("done") && line.includes("2.5s")),
     ).toBe(true);
   });
-  test("uses hour-minute live durations and settled minute durations in tree rows", () => {
+  test("uses hour-minute durations for live and settled tree rows", () => {
     const running = node({
       agent: "build",
       instanceName: "live-hour",
@@ -1218,7 +1195,7 @@ describe("formatUsageTreePieces text views", () => {
       now: 3_601_000,
     });
     expect(lines).toContain("  ⟳ build live-hour · 1h 0m");
-    expect(lines).toContain("  ✓ fix settled-hour · 60m 0s");
+    expect(lines).toContain("  ✓ fix settled-hour · 1h 0m");
   });
   test("omits duration when terminal duration unavailable", () => {
     const noDuration = node({
