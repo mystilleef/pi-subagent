@@ -198,9 +198,8 @@ the `/run-after` queue.
   - Clock: time since the batch's first launch, frozen once the batch
     ends.
   - `/jobs live`, or `<key> jobs` with `PI_SUBAGENT_JOBS_KEY` set.
-- **Long durations:** running times of one hour or more read `1h 2m` in
-  the widget, progress cards, `/jobs`, and `/stats <run>`. Settled times
-  read `62m 5s`, except the frozen widget clock.
+- **Long durations:** running and settled times of one minute or more show
+  their two largest units, up to days: `2m 5s`, `1h 2m`, or `4d 4h`.
 - **Narrow terminals:** each side drops its least important parts, then
   clips with `…`.
   - The right side shortens, then drops the hint before agents, level,
