@@ -62,9 +62,10 @@ Dependency rules:
   (inferred). Results accumulate across every retry inside one child.
 - **Completion report**: every child receives the `complete` tool. The parent
   reads the report from the tool call, never from the tool result. The report
-  carries status and a summary, while the child's last assistant text forms the
-  result body. The prompt contract, tool, and reminder must all keep that
-  division (inferred).
+  carries one of three verdicts (`favorable`, `unfavorable`, or `failed`) and a
+  summary, while the child's last assistant text forms the result body. The
+  prompt contract, tool, and reminder must all keep that division and verdict
+  vocabulary (inferred).
 - **`SingleResult`**: one run's result envelope across all layers. Its usage
   covers that run alone, excluding descendants (inferred).
 - **`SubagentDetails`**: sanitized carrier for live updates, tool results, and
@@ -101,20 +102,24 @@ Dependency rules:
 
 ## Design decisions
 
-- **Explicit success**: success requires a clean process end and a success
-  report. A child ending without a report fails, after one reminder when it
-  ended on text. Trade-off: finished but unreported work counts as failure.
-- **One verdict**: child finalization decides the outcome. Cards, boards, usage,
-  alerts, and the queue read it through `hasSubagentFailed` or progress status
-  (inferred).
+- **Explicit verdict**: a `favorable` or `unfavorable` outcome requires a clean
+  process end and a matching report; an `unfavorable` verdict returns its report
+  without raising an error. A child ending without a valid report fails, after
+  one reminder when it ended on text. Trade-off: finished but unreported work
+  counts as failure.
+- **One verdict**: child finalization decides the final verdict (`favorable`,
+  `unfavorable`, or `failed`) once per run; cancelled runs carry no verdict.
+  Cards, boards, usage, alerts, and the queue project from it through
+  `getResultTerminalStatus` or progress status (inferred).
 - **Settlement-only shutdown**: forced shutdown of a finished child waits for
   `Pi`'s settlement event, never an earlier run end, so retries and compaction
   finish first.
   - Unless an error remains unresolved, this shutdown counts as a clean process
-    end, so a reported success survives it.
+    end, so a reported `favorable` or `unfavorable` verdict survives it.
   - Trade-off: a child stalled before settlement runs until cancelled.
-- **Success-only queue**: queued tasks launch one at a time after active jobs
-  succeed. Any failure or cancellation drops the whole queue.
+- **Favorable-only queue**: queued tasks launch one at a time only after every
+  active root finishes `favorable`. Any `unfavorable` verdict, failure, or
+  cancellation drops the whole queue.
 - **Best-effort side channels**: accounting, alerts, and sleep inhibition never
   alter a run's outcome (inferred).
 - **Agent settings first**: agent model settings override the parent's. The

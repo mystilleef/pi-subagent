@@ -62,7 +62,7 @@ pi -e npm:@mystilleef/pi-subagent
 ```
 
 Queued tasks start one at a time, in order, each after every running job
-succeeds:
+returns a favorable verdict:
 
 ```text
 /run build
@@ -73,9 +73,9 @@ succeeds:
 - With nothing running or queued, `/run-after` starts the agent at once,
   like `/run`.
 - The queue also waits for jobs the main agent launches.
-- When any job fails or gets cancelled, Pi drops every queued task and
-  names the dropped agents. A queued task that can't start drops the
-  tasks behind it too.
+- When any job returns an unfavorable verdict, fails, or gets cancelled,
+  Pi drops every queued task and names the dropped agents. A queued task
+  that can't start drops the tasks behind it too.
 - Project-local agents ask for trust when queued. Pi asks again at
   launch only when the name now resolves to a project agent from a
   directory you haven't approved for that task.
@@ -103,6 +103,9 @@ commits; use the query agent to summarize the project.
 ```text
 /jobs
 ```
+
+`/jobs` groups runs into `ACTIVE`, `FAILED`, `UNFAVORABLE`, `CANCELLED`,
+and `SUCCEEDED` sections (hiding empty sections).
 
 **Open the live latest-batch inspector:**
 
@@ -132,20 +135,39 @@ argument completion suggests `live`.
 /stats <run>
 ```
 
-### Success and failure
+Both `/stats` agent rows and `/stats <run>` headers include `△<N>` for
+unfavorable runs alongside the other statuses (shown even at zero).
 
-A run succeeds only when its process exits cleanly and the agent calls
-the `complete` tool with `status: "success"`. Pi gives every subagent
-that tool and its instructions. A run fails when:
+### Verdicts: favorable, unfavorable, and failed
 
-- The agent reports `status: "failure"` for unmet requirements, a
-  blocker, an error, or partial work. Pi shows `Agent failed: <reason>`.
+Every subagent receives the `complete` tool and its instructions, and
+reports one `status` with a nonblank `outcome` summary:
+
+- `favorable`: completed and met the task's criteria. For a task without
+  a judgment, delivering the requested work qualifies.
+- `unfavorable`: finished the evaluation and reached a negative verdict,
+  such as a review returning gaps rather than a pass. Pi returns the
+  report without raising an error, marks it `△` `[unfavorable]`, and
+  stops the `/run-after` queue.
+- `failed`: could not finish or report the work, or left its own work
+  partial or short of its requirements (for example, missing required
+  access). Finding defects does not qualify. Pi shows
+  `Agent failed: <reason>`.
+
+A run returns its reported `favorable` or `unfavorable` verdict only
+when the process exits cleanly. If the run never wrote nonblank assistant
+text, Pi substitutes `(no result text) <outcome>` as the content. A run
+fails when:
+
+- The agent reports `status: "failed"`.
 - The agent ends without a valid `complete` call. When the agent stops
   after a text response, Pi first sends one reminder.
 - The process fails to start or exits with an error.
 
-Failures appear in result cards, `/jobs`, `/stats`, and alerts, and stop
-the `/run-after` queue.
+Cancellation carries no verdict and stays separate from all three.
+Unfavorable and failed results appear distinctly in result cards,
+`/jobs`, `/stats`, the jobs widget, and alerts, and both drop the
+`/run-after` queue.
 
 ### Live jobs widget and inspector
 
@@ -163,8 +185,8 @@ the `/run-after` queue.
   into a batch until `15 s` after it ends or another opens. Batches
   shorter than `5 s` never show.
 - **Left bar (`▎`):** marks the most severe state: error, warning,
-  running, cancelled, then success. Running jobs at `80%` context or
-  more warn, as do dropped tasks once the batch ends.
+  running, cancelled, then success. Unfavorable roots, running jobs at
+  `80%` context or more, and dropped tasks once the batch ends warn.
 - **Running job:** `<parent> › <agent> #<n> <nickname> → <action>`
   follows the oldest running job until it settles, then the next oldest.
   - It names the innermost agent at work, after the agent that called
@@ -181,14 +203,16 @@ the `/run-after` queue.
 - **No running job:** `starting` shows while a queued task waits or
   starts. An ended batch shows its outcome:
   - `failed: <agent> #<n> <nickname> (<reason>)` for the first job to
-    fail, else `cancelled` after any cancellation, else `done`.
+    fail, else `unfavorable: <agent> #<n> <nickname> (<reason>)` for the
+    first job to return unfavorable, else `cancelled` after any
+    cancellation, else `done`.
   - `dropped <N> queued`: queued tasks Pi dropped during the batch.
 - **Batch summary:** the right side shows these signals in order.
   Symbols with zero counts stay hidden, and large numbers shorten, as in
   `1.0k`.
   - `!<N>`: running jobs at `80%` context or more, also counted in `⟳`.
-  - `✓<N>`, `✗<N>`, `⊘<N>`, `⟳<N>`: succeeded, failed, cancelled, and
-    running jobs.
+  - `✓<N>`, `△<N>`, `✗<N>`, `⊘<N>`, `⟳<N>`: favorable, unfavorable,
+    failed, cancelled, and running jobs.
   - `○<N>`: queued tasks waiting or starting.
   - `<N> agents`: running jobs plus their running descendants, hidden
     once the batch ends.
@@ -383,8 +407,9 @@ and one optional JSON webhook receiver.
 ### Eligibility
 
 - Only root subagents (depth `0`) alert; nested subagents stay silent.
-- Completed (`success`) and failed (`error`) jobs alert; cancelled jobs
-  send neither desktop alerts, webhooks, nor terminal bells.
+- Favorable (`success`), unfavorable (`unfavorable`), and failed
+  (`error`) jobs alert; cancelled jobs send neither desktop alerts,
+  webhooks, nor terminal bells.
 
 ### Dispatch
 
@@ -416,16 +441,16 @@ and one optional JSON webhook receiver.
 
 Each `POST` sends `Content-Type: application/json` with this object:
 
-| Field                           | Value                                                                     |
-| ------------------------------- | ------------------------------------------------------------------------- |
-| `event`                         | `subagent.completed` on `success`; `subagent.failed` on `error`           |
-| `title`                         | `Pi Subagent`                                                             |
-| `message`                       | `<agent> finished in <duration>` or `<agent> failed after <duration>`     |
-| `text`, `content`               | `${title}: ${message}` (native Slack/Mattermost and Discord message keys) |
-| `agent`, `status`, `durationMs` | Completion metadata from progress state                                   |
-| `timestamp`                     | ISO-8601 UTC completion time                                              |
-| `instanceName`                  | Subagent job instance label; omitted when absent or empty                 |
-| `urgency`                       | `normal` on `success`; `critical` on `error`                              |
+| Field                           | Value                                                                                                                               |
+| ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `event`                         | `subagent.completed` on `success` and `unfavorable`; `subagent.failed` on `error`                                                   |
+| `title`                         | `Pi Subagent`                                                                                                                       |
+| `message`                       | `<agent> finished in <duration>`, `<agent> finished with an unfavorable result in <duration>`, or `<agent> failed after <duration>` |
+| `text`, `content`               | `${title}: ${message}` (native Slack/Mattermost and Discord message keys)                                                           |
+| `agent`, `status`, `durationMs` | Completion metadata from progress state (`status`: `success`, `unfavorable`, or `error`)                                            |
+| `timestamp`                     | ISO-8601 UTC completion time                                                                                                        |
+| `instanceName`                  | Subagent job instance label; omitted when absent or empty                                                                           |
+| `urgency`                       | `normal` on `success` and `unfavorable`; `critical` on `error`                                                                      |
 
 The envelope carries completion metadata only. Prompts, task previews,
 final output, error text, tool arguments, transcripts, and `stderr`
@@ -535,9 +560,12 @@ decimal, `Infinity`, and non-numeric values fall back to defaults.
 
 **`Subagent ended without calling complete.`:**
 
-- The agent finished without reporting a status, even after one
-  reminder, so Pi marks the run failed. Earlier versions counted such
-  runs as successful.
+- The agent finished without reporting a valid verdict (`favorable`,
+  `unfavorable`, or `failed`), even after one reminder, so Pi marks the
+  run failed. Earlier versions counted unreported runs as successful.
+- External prompts or agent definitions still demanding legacy
+  `status: "success"` or `status: "failure"` trigger this failure because
+  live `complete` calls accept only the three current verdicts.
 - Read the result text; the work may still hold up. Otherwise, run the
   task again.
 - If the error keeps returning, choose a model with more reliable tool
