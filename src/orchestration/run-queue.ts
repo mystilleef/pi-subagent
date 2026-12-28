@@ -110,7 +110,11 @@ export function notifyLaunchRejection(
   }
 }
 
-type DropReason = "failed to launch" | "cancelled" | "errored";
+type DropReason =
+  | "failed to launch"
+  | "cancelled"
+  | "returned an unfavorable result"
+  | "errored";
 
 function formatDroppedNotice(
   dropped: readonly QueuedTask[],
@@ -182,6 +186,11 @@ export function settleRunQueue(settlement: RunQueueSettlement): void {
     });
     return;
   }
-  const reason = status === "cancelled" ? "cancelled" : "errored";
+  let reason: DropReason = "errored";
+  if (status === "cancelled") {
+    reason = "cancelled";
+  } else if (status === "unfavorable") {
+    reason = "returned an unfavorable result";
+  }
   warnDropped(drainQueuedTasks(), agentName, reason, notify);
 }

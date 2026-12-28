@@ -261,6 +261,7 @@ describe("settleRunQueue", () => {
       drained: false,
     },
     { name: "error", status: "error" as const, drained: true },
+    { name: "unfavorable", status: "unfavorable" as const, drained: false },
     { name: "cancelled", status: "cancelled" as const, drained: false },
     { name: "missing state", status: undefined, drained: true },
   ])("ignores the empty queue on $name", async ({ status, drained }) => {
@@ -280,6 +281,22 @@ describe("settleRunQueue", () => {
       drained: false,
       agents: ["alpha", "beta"],
       expected: "Dropped 2 queued tasks after root errored: alpha, beta.",
+    },
+    {
+      name: "unfavorable non-drain",
+      status: "unfavorable" as const,
+      drained: false,
+      agents: ["alpha", "beta"],
+      expected:
+        "Dropped 2 queued tasks after root returned an unfavorable result: alpha, beta.",
+    },
+    {
+      name: "unfavorable drain",
+      status: "unfavorable" as const,
+      drained: true,
+      agents: ["solo"],
+      expected:
+        "Dropped 1 queued task after root returned an unfavorable result: solo.",
     },
     {
       name: "cancelled drain",
@@ -370,6 +387,58 @@ describe("settleRunQueue", () => {
         level: "warning",
       },
     ]);
+  });
+
+  test("lets a dequeued launch proceed when an unfavorable settlement drops still-queued tasks", async () => {
+    const launch = Promise.withResolvers<QueueLaunchResult>();
+    const calls: string[] = [];
+    appendQueuedTask(
+      makeQueuedTask("in-flight", () => {
+        calls.push("in-flight");
+        return launch.promise;
+      }),
+    );
+    appendQueuedTask(
+      makeQueuedTask("still-queued", async () => {
+        calls.push("still-queued");
+        return { kind: "started" };
+      }),
+    );
+    const { notices, notify } = recordNotices();
+
+    settleRoot("success", notify);
+    await waitForNextTick();
+    expect(calls).toEqual(["in-flight"]);
+    expect(getRunQueueSnapshot()).toMatchObject({
+      pendingCount: 2,
+      launchInFlight: true,
+    });
+
+    settleRoot("unfavorable", notify);
+    expect(listQueuedTasks()).toEqual([]);
+    expect(getRunQueueSnapshot()).toMatchObject({
+      pendingCount: 1,
+      launchInFlight: true,
+      droppedCount: 1,
+    });
+    expect(notices).toEqual([
+      {
+        message:
+          "Dropped 1 queued task after root returned an unfavorable result: still-queued.",
+        level: "warning",
+      },
+    ]);
+
+    launch.resolve({ kind: "started" });
+    await waitForNextTick();
+
+    expect(calls).toEqual(["in-flight"]);
+    expect(getRunQueueSnapshot()).toMatchObject({
+      pendingCount: 0,
+      launchInFlight: false,
+      droppedCount: 1,
+    });
+    expect(notices).toHaveLength(1);
   });
 
   test("reports an unknown agent and drops remaining tasks when a drain launch does not start", async () => {

@@ -219,13 +219,25 @@ describe("usage-ledger", () => {
       count: 1,
       totals: {
         instances: 1,
-        statuses: { running: 0, success: 1, error: 0, cancelled: 0 },
+        statuses: {
+          running: 0,
+          success: 1,
+          unfavorable: 0,
+          error: 0,
+          cancelled: 0,
+        },
         usage: makeUsage({ input: 40, output: 10, cost: 0.04, turns: 1 }),
         durationMs: 150,
         byAgent: {
           worker: {
             instances: 1,
-            statuses: { running: 0, success: 1, error: 0, cancelled: 0 },
+            statuses: {
+              running: 0,
+              success: 1,
+              unfavorable: 0,
+              error: 0,
+              cancelled: 0,
+            },
             usage: makeUsage({ input: 40, output: 10, cost: 0.04, turns: 1 }),
             durationMs: 150,
           },
@@ -754,13 +766,25 @@ describe("usage-ledger", () => {
           count: 1,
           totals: {
             instances: 1,
-            statuses: { running: 0, success: 1, error: 0, cancelled: 0 },
+            statuses: {
+              running: 0,
+              success: 1,
+              unfavorable: 0,
+              error: 0,
+              cancelled: 0,
+            },
             usage: makeUsage({ input: 25, output: 10, cost: 0.02, turns: 1 }),
             durationMs: 75,
             byAgent: {
               explorer: {
                 instances: 1,
-                statuses: { running: 0, success: 1, error: 0, cancelled: 0 },
+                statuses: {
+                  running: 0,
+                  success: 1,
+                  unfavorable: 0,
+                  error: 0,
+                  cancelled: 0,
+                },
                 usage: makeUsage({
                   input: 25,
                   output: 10,
@@ -1202,13 +1226,25 @@ describe("usage-ledger", () => {
           count: 1,
           totals: {
             instances: 1,
-            statuses: { running: 1, success: 0, error: 0, cancelled: 0 },
+            statuses: {
+              running: 1,
+              success: 0,
+              unfavorable: 0,
+              error: 0,
+              cancelled: 0,
+            },
             usage: makeUsage(),
             durationMs: 0,
             byAgent: {
               explorer: {
                 instances: 1,
-                statuses: { running: 1, success: 0, error: 0, cancelled: 0 },
+                statuses: {
+                  running: 1,
+                  success: 0,
+                  unfavorable: 0,
+                  error: 0,
+                  cancelled: 0,
+                },
                 usage: makeUsage(),
                 durationMs: 0,
               },
@@ -1228,6 +1264,7 @@ describe("usage-ledger", () => {
     expect(transition.value.omitted?.totals.statuses).toEqual({
       running: 0,
       success: 0,
+      unfavorable: 0,
       error: 0,
       cancelled: 1,
     });
@@ -1236,6 +1273,7 @@ describe("usage-ledger", () => {
     ).toEqual({
       running: 0,
       success: 0,
+      unfavorable: 0,
       error: 0,
       cancelled: 1,
     });
@@ -1243,5 +1281,76 @@ describe("usage-ledger", () => {
       queryInstanceUsage("omitted-child")?.instance.omitted?.totals.statuses
         .cancelled,
     ).toBe(1);
+  });
+
+  test("attaches unfavorable child subtrees and restores version 1 entries with and without unfavorable", () => {
+    registerRootInstance({
+      id: "parent-unfav",
+      agent: "planner",
+      instanceName: "root-unfav",
+      startedAt: 1_000,
+    });
+
+    const attach = attachChildSubtree(
+      "parent-unfav",
+      makeBoundaryNode({
+        id: "child-unfav",
+        agent: "reviewer",
+        instanceName: "rev-unfav",
+        status: "unfavorable",
+        durationMs: 100,
+        startedAt: 1_050,
+      }),
+    );
+    expect(attach.ok).toBe(true);
+    const transition = transitionInstanceStatus("parent-unfav", "unfavorable", {
+      endedAt: 1_200,
+    });
+    expect(transition.ok).toBe(true);
+
+    const legacyStatuses = { running: 0, success: 1, error: 0, cancelled: 0 };
+    const restored = restoreSessionRuns([
+      {
+        ...makeBoundaryNode({
+          id: "restored-unfav",
+          agent: "reviewer",
+          instanceName: "old-unfav",
+          status: "unfavorable",
+          durationMs: 50,
+          startedAt: 500,
+        }),
+        omitted: {
+          count: 1,
+          totals: {
+            instances: 1,
+            statuses: legacyStatuses,
+            usage: makeUsage({ input: 2, output: 1, cost: 0.001, turns: 1 }),
+            durationMs: 25,
+            byAgent: {
+              worker: {
+                instances: 1,
+                statuses: legacyStatuses,
+                usage: makeUsage({
+                  input: 2,
+                  output: 1,
+                  cost: 0.001,
+                  turns: 1,
+                }),
+                durationMs: 25,
+              },
+            },
+          },
+        },
+      },
+    ]);
+    expect(restored).toEqual({ restoredCount: 1, skippedCount: 0 });
+
+    const session = querySessionUsage();
+    expect(session.rollup.statuses.unfavorable).toBe(3);
+    expect(session.rollup.statuses.success).toBe(1);
+    expect(session.rollup.byAgent["reviewer"]?.statuses.unfavorable).toBe(2);
+    expect(session.rollup.byAgent["planner"]?.statuses.unfavorable).toBe(1);
+    expect(session.rollup.byAgent["worker"]?.statuses.success).toBe(1);
+    expect(session.rollup.byAgent["worker"]?.statuses.unfavorable).toBe(0);
   });
 });

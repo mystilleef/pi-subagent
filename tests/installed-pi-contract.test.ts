@@ -169,7 +169,7 @@ function completeResponse(options: {
       {
         id: "call_complete",
         name: "complete",
-        args: { outcome, status: "success" },
+        args: { outcome, status: "favorable" },
       },
     ],
   });

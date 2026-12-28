@@ -54,7 +54,7 @@ export function normalizeTerminalSentence(
     .replace(/^\s*\*\*([^*]+)\*\*\s*$/, "$1")
     .replace(/^\s*__([^_]+)__\s*$/, "$1");
   const withoutStatusPrefix = unwrapped.replace(
-    /^(?:(?:success|failure):\s*)+/i,
+    /^(?:(?:success|failure|favorable|unfavorable|failed):\s*)+/i,
     "",
   );
   const withoutLabel = withoutStatusPrefix.replace(

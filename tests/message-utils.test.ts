@@ -4,6 +4,7 @@ import {
   detectMessageError,
   extractFinalOutputFromMessages,
   findLastAssistantTextMessage,
+  getResultTerminalStatus,
   hasSubagentFailed,
 } from "../src/shared/message-utils.js";
 import type { SingleResult } from "../src/shared/types.js";
@@ -194,6 +195,42 @@ describe("hasSubagentFailed", () => {
         messages: [],
       } as unknown as SingleResult),
     ).toBe(false);
+  });
+});
+
+describe("getResultTerminalStatus", () => {
+  test.each([
+    {
+      name: "favorable verdict",
+      result: { exitCode: 1, verdict: "favorable" },
+      expected: "success",
+    },
+    {
+      name: "unfavorable verdict",
+      result: { exitCode: 1, verdict: "unfavorable" },
+      expected: "unfavorable",
+    },
+    {
+      name: "failed verdict",
+      result: { exitCode: 0, verdict: "failed", outcome: "ignored" },
+      expected: "error",
+    },
+    { name: "no verdict clean", result: { exitCode: 0 }, expected: "success" },
+    { name: "no verdict failed", result: { exitCode: 1 }, expected: "error" },
+    {
+      name: "no verdict aborted",
+      result: { exitCode: 0, stopReason: "aborted" },
+      expected: "cancelled",
+    },
+    {
+      name: "no verdict aborted with outcome",
+      result: { exitCode: 0, stopReason: "aborted", outcome: "done" },
+      expected: "cancelled",
+    },
+  ] as const)("maps $name to $expected", ({ result, expected }) => {
+    expect(getResultTerminalStatus(result as unknown as SingleResult)).toBe(
+      expected,
+    );
   });
 });
 

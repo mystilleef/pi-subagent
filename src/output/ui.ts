@@ -24,7 +24,7 @@ import type {
   UsageStats,
 } from "../shared/types.js";
 import { firstValidOrdinal } from "../shared/usage-validation.js";
-import { hasSubagentFailed } from "../shared/utils.js";
+import { getResultTerminalStatus } from "../shared/utils.js";
 import {
   makeMarkdownTheme,
   type SubagentTheme,
@@ -34,6 +34,7 @@ import {
   styleStatusGlyph,
   styleTally,
 } from "./semantic-style.js";
+import { getResultDisplayBody } from "./summary.js";
 
 export type { SubagentTheme };
 
@@ -129,14 +130,8 @@ export function renderSubagentResult(
       0,
     );
   }
-  const failed = hasSubagentFailed(r);
-  const cancelled = r.stopReason === "aborted";
-  const resultStatus: ProgressStatus = cancelled
-    ? "cancelled"
-    : failed
-      ? "error"
-      : "success";
-  const finalOutput = r.finalOutput ?? "";
+  const resultStatus: ProgressStatus = getResultTerminalStatus(r);
+  const finalOutput = getResultDisplayBody(r);
   const title = formatSubagentTitle(
     r.agent,
     r.instanceName,

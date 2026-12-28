@@ -32,6 +32,10 @@ import {
 
 setupHooks();
 
+/** Scopes a shortfall to the agent's own work, never to work it evaluates. */
+const OWN_SHORTFALL =
+  /"failed".*your own\s+work remains partial or misses its requirements/s;
+
 test("SUBAGENT_RESULT_CONTRACT includes completion and result preservation instructions", () => {
   expect(SUBAGENT_RESULT_CONTRACT).toContain("before calling `complete`");
   expect(SUBAGENT_RESULT_CONTRACT).toContain("final action");
@@ -57,17 +61,22 @@ test("SUBAGENT_RESULT_CONTRACT includes completion and result preservation instr
   expect(SUBAGENT_RESULT_CONTRACT).toMatch(
     /multiple.*complete calls|multiple `complete` calls/i,
   );
-  expect(SUBAGENT_RESULT_CONTRACT).toContain('status: "success"');
-  expect(SUBAGENT_RESULT_CONTRACT).toContain('status: "failure"');
+  expect(SUBAGENT_RESULT_CONTRACT).toContain('status: "favorable"');
+  expect(SUBAGENT_RESULT_CONTRACT).toContain('status: "unfavorable"');
+  expect(SUBAGENT_RESULT_CONTRACT).toContain('status: "failed"');
   expect(SUBAGENT_RESULT_CONTRACT).toMatch(
-    /success.*only when.*accomplished the task completely/i,
+    /favorable.*completed the task and met its criteria/is,
   );
-  expect(SUBAGENT_RESULT_CONTRACT).toMatch(/unmet requirements/i);
+  expect(SUBAGENT_RESULT_CONTRACT).toMatch(
+    /unfavorable.*finished the evaluation and reached a negative/is,
+  );
+  expect(SUBAGENT_RESULT_CONTRACT).toMatch(/finding defects does not qualify/i);
+  expect(SUBAGENT_RESULT_CONTRACT).toMatch(OWN_SHORTFALL);
   expect(SUBAGENT_RESULT_CONTRACT).toMatch(/preconditions/i);
   expect(SUBAGENT_RESULT_CONTRACT).toMatch(/blockers/i);
-  expect(SUBAGENT_RESULT_CONTRACT).toMatch(/partial work/i);
-  expect(SUBAGENT_RESULT_CONTRACT).toMatch(/shortfall/i);
   expect(SUBAGENT_RESULT_CONTRACT).toMatch(/naming the reason/i);
+  expect(SUBAGENT_RESULT_CONTRACT).not.toContain('status: "success"');
+  expect(SUBAGENT_RESULT_CONTRACT).not.toContain('status: "failure"');
 });
 
 test("completeTool exposes name, label, and description", () => {
@@ -76,14 +85,16 @@ test("completeTool exposes name, label, and description", () => {
   expect(completeTool.description).toBeDefined();
 });
 
-test("completeTool prompt requires the final call at the attempt end for success and failure", () => {
+test("completeTool prompt requires the final call at the attempt end for all three verdicts", () => {
   const prompt = [
     completeTool.description ?? "",
     completeTool.promptSnippet ?? "",
     ...(completeTool.promptGuidelines ?? []),
   ].join("\n");
   expect(prompt).toMatch(/end of the attempt/i);
-  expect(prompt).toMatch(/whether the task succeeded or failed/i);
+  expect(prompt).toContain('"favorable"');
+  expect(prompt).toContain('"unfavorable"');
+  expect(prompt).toContain('"failed"');
   expect(prompt).not.toMatch(/after completing the task/i);
 });
 
@@ -95,27 +106,36 @@ test("completeTool parameters require nonblank outcome and known status", () => 
   const check = (input: unknown) => Value.Check(completeParams, input);
 
   // Valid completions
-  expect(check({ outcome: "Successfully done", status: "success" })).toBe(true);
-  expect(check({ outcome: "a", status: "failure" })).toBe(true);
+  expect(check({ outcome: "Successfully done", status: "favorable" })).toBe(
+    true,
+  );
+  expect(check({ outcome: "Gaps found", status: "unfavorable" })).toBe(true);
+  expect(check({ outcome: "a", status: "failed" })).toBe(true);
   expect(
-    check({ outcome: "Valid string with spaces", status: "success" }),
+    check({ outcome: "Valid string with spaces", status: "favorable" }),
   ).toBe(true);
 
   // Invalid outcomes
-  expect(check({ status: "success" })).toBe(false); // missing outcome
-  expect(check({ outcome: 123, status: "success" })).toBe(false); // non-string
-  expect(check({ outcome: true, status: "success" })).toBe(false); // boolean
-  expect(check({ outcome: "", status: "success" })).toBe(false); // empty
-  expect(check({ outcome: "   ", status: "success" })).toBe(false); // whitespace
-  expect(check({ outcome: "\n", status: "success" })).toBe(false); // newline
-  expect(check({ outcome: " \n ", status: "success" })).toBe(false); // multiline
+  expect(check({ status: "favorable" })).toBe(false); // missing outcome
+  expect(check({ outcome: 123, status: "favorable" })).toBe(false); // non-string
+  expect(check({ outcome: true, status: "favorable" })).toBe(false); // boolean
+  expect(check({ outcome: "", status: "favorable" })).toBe(false); // empty
+  expect(check({ outcome: "   ", status: "favorable" })).toBe(false); // whitespace
+  expect(check({ outcome: "\n", status: "favorable" })).toBe(false); // newline
+  expect(check({ outcome: " \n ", status: "favorable" })).toBe(false); // multiline
 
-  // Invalid statuses
+  // Invalid statuses (including legacy success/failure)
   expect(check({ outcome: "Successfully done" })).toBe(false); // missing
+  expect(check({ outcome: "Successfully done", status: "success" })).toBe(
+    false,
+  );
+  expect(check({ outcome: "Successfully done", status: "failure" })).toBe(
+    false,
+  );
   expect(check({ outcome: "Successfully done", status: "partial" })).toBe(
     false,
   );
-  expect(check({ outcome: "Successfully done", status: "SUCCESS" })).toBe(
+  expect(check({ outcome: "Successfully done", status: "FAVORABLE" })).toBe(
     false,
   );
   expect(check({ outcome: "Successfully done", status: "" })).toBe(false);
@@ -130,12 +150,19 @@ test("completeTool sends status to providers as a plain string enum", () => {
   expect(wire.required).toContain("status");
   expect(wire.properties.status).toEqual({
     type: "string",
-    enum: ["success", "failure"],
+    enum: ["favorable", "unfavorable", "failed"],
     description: expect.any(String),
   });
+  const description = wire.properties.status.description as string;
+  expect(description).toContain('"favorable"');
+  expect(description).toContain('"unfavorable"');
+  expect(description).toContain('"failed"');
+  expect(description).toMatch(OWN_SHORTFALL);
+  expect(description).not.toContain('"success"');
+  expect(description).not.toContain('"failure"');
 });
 
-test.each(["success", "failure"] as const)(
+test.each(["favorable", "unfavorable", "failed"] as const)(
   "completeTool execute preserves content, details and termination for %s",
   async (status) => {
     const outcome = `Outcome for ${status}`;
@@ -164,7 +191,7 @@ const COMPLETE_CALL: ContentPart = {
   type: "toolCall",
   id: "tc-1",
   name: "complete",
-  arguments: { outcome: "Done", status: "success" },
+  arguments: { outcome: "Done", status: "favorable" },
 };
 
 function assistantMessage(...content: ContentPart[]) {
@@ -230,6 +257,14 @@ describe("complete reminder", () => {
         display: false,
       },
     ] as unknown as NonNullable<TurnEndEventResult["entries"]>);
+    const reminder = (result?.entries?.[1] as { content: string } | undefined)
+      ?.content;
+    expect(reminder).toContain('"favorable"');
+    expect(reminder).toContain('"unfavorable"');
+    expect(reminder).toContain('"failed"');
+    expect(reminder).toMatch(OWN_SHORTFALL);
+    expect(reminder).not.toContain('"success"');
+    expect(reminder).not.toContain('"failure"');
   });
 
   test("stops reminding after one reminder when the model skips complete again", () => {
@@ -318,7 +353,7 @@ describe("threshold compaction", () => {
         type: "toolCall",
         id: "tc-failure",
         name: "complete",
-        arguments: { outcome: "Shortfall", status: "failure" },
+        arguments: { outcome: "Shortfall", status: "failed" },
       }),
       toolResults: [completeResult(false)],
     });
@@ -407,7 +442,7 @@ const completeCall = (id: string, outcome: string) =>
         type: "toolCall",
         id,
         name: "complete",
-        arguments: { outcome, status: "success" },
+        arguments: { outcome, status: "favorable" },
       },
     ],
   });
@@ -535,7 +570,7 @@ ${emitMessageEnd({
       name: "complete",
       arguments: {
         outcome: "Companion outcome text",
-        status: "success",
+        status: "favorable",
       },
     },
   ],
@@ -576,7 +611,7 @@ ${emitMessageEnd({
       type: "toolCall",
       id: "tc-1",
       name: "complete",
-      arguments: { outcome: "   ", status: "success" },
+      arguments: { outcome: "   ", status: "favorable" },
     },
   ],
 })}

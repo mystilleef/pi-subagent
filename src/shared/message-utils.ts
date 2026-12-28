@@ -4,7 +4,7 @@
  */
 
 import type { Message } from "@earendil-works/pi-ai";
-import type { SingleResult } from "./types.js";
+import type { AccountingStatus, SingleResult } from "./types.js";
 import { isPlainRecord } from "./usage-validation.js";
 
 /** Tool call fields a child message must carry; `arguments` stays unchecked. */
@@ -82,4 +82,14 @@ export function hasSubagentFailed(result: SingleResult): boolean {
     Boolean(result.errorMessage?.trim()) ||
     detectMessageError(result.messages ?? [])
   );
+}
+
+export function getResultTerminalStatus(
+  result: SingleResult,
+): Exclude<AccountingStatus, "running"> {
+  if (result.verdict === "favorable") return "success";
+  if (result.verdict === "unfavorable") return "unfavorable";
+  if (result.verdict === "failed") return "error";
+  if (result.stopReason === "aborted") return "cancelled";
+  return hasSubagentFailed(result) ? "error" : "success";
 }

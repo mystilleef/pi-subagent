@@ -167,7 +167,7 @@ function makeOmittedDescendants(statuses: {
   const count = statuses.running + statuses.success;
   const totals = {
     instances: count,
-    statuses: { ...statuses, error: 0, cancelled: 0 },
+    statuses: { ...statuses, unfavorable: 0, error: 0, cancelled: 0 },
     usage: {
       input: 0,
       output: 0,
@@ -217,7 +217,10 @@ function enqueueTasks(count: number): void {
   }
 }
 
-function dropQueued(count: number, status: "error" | "cancelled"): void {
+function dropQueued(
+  count: number,
+  status: "unfavorable" | "error" | "cancelled",
+): void {
   enqueueTasks(count);
   settleRoot(status);
 }
@@ -235,7 +238,7 @@ function rowText(line: WidgetComponent, width: number): string {
 /** Splits a plain-theme row where its counts, and so its right side, begin. */
 function splitRow(line: WidgetComponent, width: number): [string, string] {
   const row = rowText(line, width);
-  const start = row.search(/[!✓✗⊘⟳○]\d/);
+  const start = row.search(/[!✓△✗⊘⟳○]\d/);
   if (start < 0) throw new Error(`row has no counts: ${row}`);
   return [row.slice(2, start).trimEnd(), row.slice(start)];
 }
@@ -1714,6 +1717,73 @@ describe("jobs line widget", () => {
         left: "<error>failed:</error> <toolTitle>review</toolTitle> <accent>bold-owl</accent>",
       },
       {
+        name: "the root that returned unfavorable first, not the first launched",
+        settle: () => {
+          finalizeProgressState(
+            "end-b",
+            "blocking gaps",
+            undefined,
+            "unfavorable",
+          );
+          jest.setSystemTime(7000);
+          finalizeProgressState("end-a", "minor gap", undefined, "unfavorable");
+        },
+        left: "<warning>unfavorable:</warning> <toolTitle>review</toolTitle> <accent>bold-owl</accent> <warning>(blocking gaps)</warning>",
+      },
+      {
+        name: "an unfavorable root over an earlier cancelled one",
+        settle: () => {
+          cancelProgressState("end-a", "stop");
+          finalizeProgressState(
+            "end-b",
+            "blocking gaps",
+            undefined,
+            "unfavorable",
+          );
+        },
+        left: "<warning>unfavorable:</warning> <toolTitle>review</toolTitle> <accent>bold-owl</accent> <warning>(blocking gaps)</warning>",
+      },
+      {
+        name: "a failed root over an earlier unfavorable one",
+        settle: () => {
+          finalizeProgressState(
+            "end-a",
+            "blocking gaps",
+            undefined,
+            "unfavorable",
+          );
+          failProgressState("end-b", "disk full");
+        },
+        left: "<error>failed:</error> <toolTitle>review</toolTitle> <accent>bold-owl</accent> <error>(disk full)</error>",
+      },
+      {
+        name: "the first launched root when unfavorable settlements tie",
+        settle: () => {
+          finalizeProgressState(
+            "end-b",
+            "second gap",
+            undefined,
+            "unfavorable",
+          );
+          finalizeProgressState("end-a", "first gap", undefined, "unfavorable");
+        },
+        left: "<warning>unfavorable:</warning> <toolTitle>scout</toolTitle> <accent>swift-otter</accent> <warning>(first gap)</warning>",
+      },
+      {
+        name: "an unfavorable root without summary text by identity alone",
+        settle: () => {
+          finalizeProgressState("end-a", "done");
+          finalizeProgressState(
+            "end-b",
+            "blocking gaps",
+            undefined,
+            "unfavorable",
+          );
+          patchProgressState("end-b", { finalOutput: undefined });
+        },
+        left: "<warning>unfavorable:</warning> <toolTitle>review</toolTitle> <accent>bold-owl</accent>",
+      },
+      {
         name: "a single dropped task beside the outcome",
         settle: () => {
           finalizeProgressState("end-a", "done");
@@ -1782,6 +1852,26 @@ describe("jobs line widget", () => {
       },
     );
 
+    test("narrows an unfavorable outcome with drops and sheds the outcome before the drop notice", () => {
+      const UNFAV = "unfavorable: review bold-owl";
+      const SUMMARY = "blocking gaps found in parser tests";
+      const SHORT = "blocking ga…";
+      const DROPPED = "dropped 2 queued";
+      launchRoot("narrow-unfav", "review", 1000, "bold-owl");
+      jest.setSystemTime(6000);
+      finalizeProgressState("narrow-unfav", SUMMARY, undefined, "unfavorable");
+      dropQueued(2, "unfavorable");
+      const { line } = makeJobsLine();
+
+      expect(leftText(line, 113)).toBe(`${UNFAV} (${SUMMARY}) · ${DROPPED}`);
+      expect(leftText(line, 112)).toBe(`${UNFAV} (${SHORT}) · ${DROPPED}`);
+      expect(leftText(line, 90)).toBe(`${UNFAV} (${SHORT}) · ${DROPPED}`);
+      expect(leftText(line, 89)).toBe(`${UNFAV} · ${DROPPED}`);
+      expect(leftText(line, 75)).toBe(`${UNFAV} · ${DROPPED}`);
+      expect(leftText(line, 74)).toBe(DROPPED);
+      expect(leftText(line, 21)).toBe(DROPPED);
+    });
+
     test("drops a cancelled outcome before its drop notice", () => {
       launchRoot("narrow-stop", "fixer", 1000);
       jest.setSystemTime(6000);
@@ -1817,6 +1907,32 @@ describe("jobs line widget", () => {
       name: "warning for a running root at 80% context",
       setup: () => setContext("sev-a", 80),
       color: "warning",
+    },
+    {
+      name: "warning for a live batch with an unfavorable root",
+      setup: () => {
+        launchRoot("sev-b", "b", 1000);
+        finalizeProgressState("sev-b", "gaps found", undefined, "unfavorable");
+      },
+      color: "warning",
+    },
+    {
+      name: "warning for an ended batch with an unfavorable root",
+      setup: () => {
+        jest.setSystemTime(6000);
+        finalizeProgressState("sev-a", "gaps found", undefined, "unfavorable");
+      },
+      color: "warning",
+    },
+    {
+      name: "error for failed and unfavorable roots together",
+      setup: () => {
+        launchRoot("sev-b", "b", 1000);
+        jest.setSystemTime(6000);
+        finalizeProgressState("sev-a", "gaps found", undefined, "unfavorable");
+        failProgressState("sev-b", "boom");
+      },
+      color: "error",
     },
     {
       name: "warning for a drop once the batch ends, over cancelled",
@@ -2095,4 +2211,43 @@ describe("jobs line widget", () => {
       expect(await reported).toEqual([expected, "error"]);
     },
   );
+
+  test("shows warning-colored △<N> apart from ✓ and ✗ in widget summary and inspector header, hidden at zero", async () => {
+    jest.setSystemTime(1000);
+    createProgressState("unfav-ok", "scout", "task", "ok-owl");
+    createProgressState("unfav-gap", "reviewer", "task", "gap-fox");
+    createProgressState("unfav-err", "worker", "task", "err-jay");
+    jest.setSystemTime(6000);
+    finalizeProgressState("unfav-ok", "done");
+    failProgressState("unfav-err", "boom");
+    patchProgressState("unfav-gap", {
+      status: "unfavorable",
+      durationMs: 5000,
+    });
+
+    const { fixture, line } = makeJobsLine({
+      rows: 40,
+      theme: makeMarkerTheme(),
+    });
+    const widgetText = line.render(MARKUP_WIDTH).join("\n");
+    expect(widgetText).toContain("<warning>△1</warning>");
+    expect(widgetText).toContain("<success>✓1</success>");
+    expect(widgetText).toContain("<error>✗1</error>");
+
+    const opening = startInspector(fixture);
+    const header = fixture.component().render(MARKUP_WIDTH)[0] ?? "";
+    expect(header).toContain("✓1");
+    expect(header).toContain("△1");
+    expect(header).toContain("✗1");
+    fixture.component().handleInput(KEY_ESCAPE);
+    await opening;
+
+    resetProgressStore();
+    jest.setSystemTime(10_000);
+    createProgressState("zero-ok", "scout", "task", "ok-only");
+    jest.setSystemTime(16_000);
+    finalizeProgressState("zero-ok", "done");
+    const zeroWidgetText = line.render(MARKUP_WIDTH).join("\n");
+    expect(zeroWidgetText).not.toContain("△");
+  });
 });

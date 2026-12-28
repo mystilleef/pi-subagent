@@ -19,10 +19,26 @@ const FEEDBACK_UI_GENERIC_CANDIDATES = new Set([
 const FEEDBACK_UI_LABEL_PATTERN =
   /^\s*(project summary|result|summary|status|output|message|error|check):\s*/i;
 
+export function getResultDisplayBody(
+  result: Pick<SingleResult, "verdict" | "outcome" | "finalOutput">,
+): string {
+  const output = result.finalOutput ?? "";
+  if (output.trim()) return output;
+  const outcome = result.outcome?.trim();
+  if (
+    (result.verdict === "favorable" || result.verdict === "unfavorable") &&
+    outcome
+  ) {
+    return `(no result text) ${outcome}`;
+  }
+  return output;
+}
+
 export function formatSubagentResultForParent(result: SingleResult): string {
+  const body = getResultDisplayBody(result);
   return result.thinkingWarning
-    ? `[thinking] ${result.thinkingWarning}\n\n${result.finalOutput}`
-    : result.finalOutput;
+    ? `[thinking] ${result.thinkingWarning}\n\n${body}`
+    : body;
 }
 
 export function formatSubagentFailureForParent(

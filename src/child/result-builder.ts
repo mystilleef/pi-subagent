@@ -96,6 +96,7 @@ export function createErrorResult(
     stderr: error,
     usage: { ...EMPTY_USAGE },
     model,
+    verdict: "failed",
   };
 }
 

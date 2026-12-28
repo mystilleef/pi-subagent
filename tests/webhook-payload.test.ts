@@ -51,6 +51,12 @@ describe("webhook-payload.ts", () => {
         urgency: "normal",
       },
       {
+        status: "unfavorable",
+        message: "test-agent finished with an unfavorable result in 3.0s",
+        event: "subagent.completed",
+        urgency: "normal",
+      },
+      {
         status: "running",
         message: "test-agent finished in 3.0s",
         event: "subagent.completed",
@@ -201,32 +207,28 @@ describe("webhook-payload.ts", () => {
       },
     );
 
-    test("excludes execution content from the envelope with debug enabled", () => {
-      withEnv({ PI_SUBAGENT_DEBUG_ENABLED: "1" }, () => {
-        const request = buildNotificationRequest(
-          makeState({
-            status: "error",
-            taskPreview: "PRIVATE_TASK_PREVIEW",
-            lastToolPreview: "PRIVATE_TOOL_ARGUMENTS",
-            finalOutput: "PRIVATE_FINAL_OUTPUT",
-            errorText: "PRIVATE_ERROR_TEXT",
-          }),
-          NOW,
-        );
-
-        const payload = buildWebhookPayload(request);
-        const serialized = JSON.stringify(payload);
-
-        for (const secret of [
-          "PRIVATE_TASK_PREVIEW",
-          "PRIVATE_TOOL_ARGUMENTS",
-          "PRIVATE_FINAL_OUTPUT",
-          "PRIVATE_ERROR_TEXT",
-        ]) {
-          expect(serialized).not.toContain(secret);
-        }
-
-        expect(payload).toStrictEqual({
+    test.each([
+      {
+        status: "unfavorable",
+        errorText: "PRIVATE_OUTCOME_SUMMARY",
+        payload: {
+          event: "subagent.completed",
+          title: "Pi Subagent",
+          message: "test-agent finished with an unfavorable result in 3.0s",
+          text: "Pi Subagent: test-agent finished with an unfavorable result in 3.0s",
+          content:
+            "Pi Subagent: test-agent finished with an unfavorable result in 3.0s",
+          agent: "test-agent",
+          status: "unfavorable",
+          durationMs: 3000,
+          timestamp: NOW_ISO,
+          urgency: "normal",
+        },
+      },
+      {
+        status: "error",
+        errorText: "PRIVATE_ERROR_TEXT",
+        payload: {
           event: "subagent.failed",
           title: "Pi Subagent",
           message: "test-agent failed after 3.0s",
@@ -237,8 +239,38 @@ describe("webhook-payload.ts", () => {
           durationMs: 3000,
           timestamp: NOW_ISO,
           urgency: "critical",
+        },
+      },
+    ] as const)(
+      "excludes execution content from the $status envelope with debug enabled",
+      ({ status, errorText, payload }) => {
+        withEnv({ PI_SUBAGENT_DEBUG_ENABLED: "1" }, () => {
+          const request = buildNotificationRequest(
+            makeState({
+              status,
+              taskPreview: "PRIVATE_TASK_PREVIEW",
+              lastToolPreview: "PRIVATE_TOOL_ARGUMENTS",
+              finalOutput: "PRIVATE_FINAL_OUTPUT",
+              errorText,
+            }),
+            NOW,
+          );
+
+          const built = buildWebhookPayload(request);
+          const serialized = JSON.stringify(built);
+
+          for (const secret of [
+            "PRIVATE_TASK_PREVIEW",
+            "PRIVATE_TOOL_ARGUMENTS",
+            "PRIVATE_FINAL_OUTPUT",
+            errorText,
+          ]) {
+            expect(serialized).not.toContain(secret);
+          }
+
+          expect(built).toStrictEqual(payload);
         });
-      });
-    });
+      },
+    );
   });
 });

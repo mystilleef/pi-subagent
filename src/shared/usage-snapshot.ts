@@ -156,6 +156,7 @@ function reconcileStatusCountsToTerminal(statuses: StatusCounts): StatusCounts {
   return {
     running: 0,
     success: statuses.success,
+    unfavorable: statuses.unfavorable,
     error: statuses.error,
     cancelled: statuses.cancelled + statuses.running,
   };

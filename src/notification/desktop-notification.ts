@@ -62,6 +62,9 @@ export function formatNotificationBody(
 ): string {
   const duration = formatElapsed(durationMs);
   if (status === "error") return `${agent} failed after ${duration}`;
+  if (status === "unfavorable") {
+    return `${agent} finished with an unfavorable result in ${duration}`;
+  }
   return `${agent} finished in ${duration}`;
 }
 

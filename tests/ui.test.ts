@@ -1286,6 +1286,7 @@ test("subagent result backgrounds cover representative success and failure cards
   ).toBe(true);
   const failureText = renderToString(failure);
   expect(failureText).toContain("[error]✗[/error]");
+  expect(failureText).toContain("[muted][error][/muted]");
   expect(failureText).not.toContain("[accent]read[/accent]");
   expect(failureText).toContain("[toolOutput]first failure line[/toolOutput]");
   expect(failureText).toContain("2 turns · $0.0200");
@@ -1326,6 +1327,7 @@ test("subagent result renders cancelled result with appropriate icon and error b
   ) as unknown as { render: (width: number) => string[] };
   const renderedText = renderToString(rendered);
   expect(renderedText).toContain("[error]⊘[/error]");
+  expect(renderedText).toContain("[muted][cancelled][/muted]");
   expect(renderedText).not.toContain("[success]✓[/success]");
   expect(renderedText).toContain("[toolTitle]*runner*[/toolTitle]");
   expect(renderedText).toContain("[toolOutput]was doing work[/toolOutput]");
@@ -2081,6 +2083,18 @@ test("renderRunsBoard renders status sections in fixed order", () => {
       finalOutput: "scanning...",
       errorText: "Cancelled by user",
     },
+    {
+      requestId: "r5",
+      agent: "auditor",
+      taskPreview: "audit changes",
+      status: "unfavorable",
+      startTime: now - 150000,
+      durationMs: 40000,
+      toolCount: 4,
+      contextTokens: 10000,
+      contextWindowTokens: 50000,
+      finalOutput: "Blocking gaps found",
+    },
   ];
   const fakeTheme = createDefaultFakeTheme();
   const rendered = renderRunsBoard(states, fakeTheme as never, 32);
@@ -2094,6 +2108,9 @@ test("renderRunsBoard renders status sections in fixed order", () => {
     "[muted]*FAILED (1)*[/muted] [dim]─────────────────────[/dim]",
   );
   expect(text).toContain(
+    "[muted]*UNFAVORABLE (1)*[/muted] [dim]────────────────[/dim]",
+  );
+  expect(text).toContain(
     "[muted]*CANCELLED (1)*[/muted] [dim]──────────────────[/dim]",
   );
   expect(text).toContain(
@@ -2103,6 +2120,9 @@ test("renderRunsBoard renders status sections in fixed order", () => {
   expect(text).not.toContain("COMPLETED");
   expect(text.indexOf("ACTIVE (1)")).toBeLessThan(text.indexOf("FAILED (1)"));
   expect(text.indexOf("FAILED (1)")).toBeLessThan(
+    text.indexOf("UNFAVORABLE (1)"),
+  );
+  expect(text.indexOf("UNFAVORABLE (1)")).toBeLessThan(
     text.indexOf("CANCELLED (1)"),
   );
   expect(text.indexOf("CANCELLED (1)")).toBeLessThan(
@@ -2112,14 +2132,16 @@ test("renderRunsBoard renders status sections in fixed order", () => {
     (l) =>
       l.includes("[muted][running]") ||
       l.includes("[muted][success]") ||
+      l.includes("[muted][unfavorable]") ||
       l.includes("[muted][error]") ||
       l.includes("[muted][cancelled]"),
   );
-  expect(headerLines).toHaveLength(4);
+  expect(headerLines).toHaveLength(5);
   expect(headerLines[0]).toStartWith("[toolPendingBg]");
   expect(headerLines[1]).toStartWith("[toolErrorBg]");
-  expect(headerLines[2]).toStartWith("[toolErrorBg]");
-  expect(headerLines[3]).toStartWith("[toolSuccessBg]");
+  expect(headerLines[2]).toStartWith("[toolPendingBg]");
+  expect(headerLines[3]).toStartWith("[toolErrorBg]");
+  expect(headerLines[4]).toStartWith("[toolSuccessBg]");
   expect(
     headerLines.every((line) =>
       /\[\/tool(?:Pending|Error|Success)Bg\]$/.test(line),
@@ -2128,7 +2150,7 @@ test("renderRunsBoard renders status sections in fixed order", () => {
   const cardLines = lines.filter((line) =>
     /^\[tool(?:Pending|Error|Success)Bg\]/.test(line),
   );
-  expect(cardLines).toHaveLength(20);
+  expect(cardLines).toHaveLength(25);
   expect(
     cardLines.every((line) =>
       /^\[tool(?:Pending|Error|Success)Bg\].*\[\/tool(?:Pending|Error|Success)Bg\]$/.test(
@@ -2143,13 +2165,19 @@ test("renderRunsBoard renders status sections in fixed order", () => {
     "[error]✗[/error] [toolTitle]*test-runner*[/toolTitle] [muted][error][/muted] [dim]3 tools · 24% ctx · 2m 30s[/dim]",
   );
   expect(headerLines[2]).toContain(
-    "[error]⊘[/error] [toolTitle]*scanner*[/toolTitle] [muted][cancelled][/muted] [dim]1 tool · --% ctx · 5.0s[/dim]",
+    "[warning]△[/warning] [toolTitle]*auditor*[/toolTitle] [muted][unfavorable][/muted] [dim]4 tools · 20% ctx · 40.0s[/dim]",
   );
   expect(headerLines[3]).toContain(
+    "[error]⊘[/error] [toolTitle]*scanner*[/toolTitle] [muted][cancelled][/muted] [dim]1 tool · --% ctx · 5.0s[/dim]",
+  );
+  expect(headerLines[4]).toContain(
     "[success]✓[/success] [toolTitle]*builder*[/toolTitle] [accent]_able-falcon_[/accent] [muted][success][/muted] [dim]5 tools · 40% ctx · 4m 40s[/dim]",
   );
   expect(text).toContain(
     "[toolSuccessBg]   [toolOutput]Built all the things successfully[/toolOutput]",
+  );
+  expect(text).toContain(
+    "[toolPendingBg]   [toolOutput]Blocking gaps found[/toolOutput]",
   );
   expect(text).toContain(
     "[toolErrorBg]   [error]bun test failed with exit code 1[/error]",
@@ -2177,6 +2205,7 @@ test("renderRunsBoard omits empty status sections", () => {
   const text = renderToString(rendered);
   expect(text).toContain("ACTIVE (1)");
   expect(text).not.toContain("FAILED (0)");
+  expect(text).not.toContain("UNFAVORABLE");
   expect(text).not.toContain("CANCELLED (0)");
   expect(text).not.toContain("SUCCEEDED (0)");
   expect(text).not.toContain("COMPLETED");
@@ -3908,7 +3937,13 @@ describe("persisted result accounting", () => {
         count: 1,
         totals: {
           instances: 1,
-          statuses: { running: 0, success: 1, error: 0, cancelled: 0 },
+          statuses: {
+            running: 0,
+            success: 1,
+            unfavorable: 0,
+            error: 0,
+            cancelled: 0,
+          },
           usage: {
             input: 5,
             output: 5,
@@ -3921,7 +3956,13 @@ describe("persisted result accounting", () => {
           byAgent: {
             plan: {
               instances: 1,
-              statuses: { running: 0, success: 1, error: 0, cancelled: 0 },
+              statuses: {
+                running: 0,
+                success: 1,
+                unfavorable: 0,
+                error: 0,
+                cancelled: 0,
+              },
               usage: {
                 input: 5,
                 output: 5,
@@ -4357,7 +4398,13 @@ describe("persisted result accounting", () => {
         count: 2,
         totals: {
           instances: 2,
-          statuses: { running: 0, success: 2, error: 0, cancelled: 0 },
+          statuses: {
+            running: 0,
+            success: 2,
+            unfavorable: 0,
+            error: 0,
+            cancelled: 0,
+          },
           usage: {
             input: 5,
             output: 5,
@@ -4370,7 +4417,13 @@ describe("persisted result accounting", () => {
           byAgent: {
             plan: {
               instances: 2,
-              statuses: { running: 0, success: 2, error: 0, cancelled: 0 },
+              statuses: {
+                running: 0,
+                success: 2,
+                unfavorable: 0,
+                error: 0,
+                cancelled: 0,
+              },
               usage: {
                 input: 5,
                 output: 5,
@@ -4554,7 +4607,13 @@ describe("createUsageTree width-bounded tree component", () => {
         count: 3,
         totals: {
           instances: 3,
-          statuses: { running: 0, success: 3, error: 0, cancelled: 0 },
+          statuses: {
+            running: 0,
+            success: 3,
+            unfavorable: 0,
+            error: 0,
+            cancelled: 0,
+          },
           usage: {
             input: 0,
             output: 0,
@@ -4636,4 +4695,64 @@ describe("createUsageTree width-bounded tree component", () => {
     expect(rerendered).not.toBe(lines);
     expect(rerendered).toEqual(lines);
   });
+});
+
+describe("renderSubagentResult verdict rendering", () => {
+  const theme = createDefaultFakeTheme();
+
+  test("renders unfavorable result card with warning icon, muted label, body, and pending bg", () => {
+    const component = renderSubagentResult(
+      {
+        content: [],
+        details: {
+          mode: "single",
+          agentScope: "both",
+          projectAgentsDir: null,
+          results: [
+            makeSingleResult({
+              agent: "reviewer",
+              verdict: "unfavorable",
+              outcome: "two blocking gaps",
+              finalOutput: "Found two blocking gaps.",
+            }),
+          ],
+        },
+      },
+      theme,
+    );
+    const text = component.render(120).join("\n");
+    expect(text).toContain("[warning]△[/warning]");
+    expect(text).toContain("[muted][unfavorable][/muted]");
+    expect(text).toContain("Found two blocking gaps.");
+    expect(text).toContain("[toolPendingBg]");
+    expect(text).not.toContain("[error]");
+    expect(text).not.toContain("[toolErrorBg]");
+  });
+
+  test.each(["favorable", "unfavorable"] as const)(
+    "renders (no result text) <outcome> body for blank %s result",
+    (verdict) => {
+      const component = renderSubagentResult(
+        {
+          content: [],
+          details: {
+            mode: "single",
+            agentScope: "both",
+            projectAgentsDir: null,
+            results: [
+              makeSingleResult({
+                verdict,
+                outcome: "brief note",
+                finalOutput: "   ",
+              }),
+            ],
+          },
+        },
+        theme,
+      );
+      const text = component.render(120).join("\n");
+      expect(text).toContain("(no result text) brief note");
+      expect(text).not.toContain("(no output)");
+    },
+  );
 });

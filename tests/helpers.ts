@@ -343,7 +343,7 @@ export function emitDoneWithComplete(): string {
           type: "toolCall",
           id: "tc-complete",
           name: "complete",
-          arguments: { outcome: "Success", status: "success" },
+          arguments: { outcome: "Success", status: "favorable" },
         },
       ],
     }),

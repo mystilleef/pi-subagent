@@ -784,7 +784,7 @@ export function makeModelAgent(overrides: Partial<AgentConfig>): AgentConfig {
 
 /** Settles the run queue as if the last running root just ended with `status`. */
 export function settleRoot(
-  status: "success" | "error" | "cancelled",
+  status: "success" | "unfavorable" | "error" | "cancelled",
   notify: QueueNotify = () => {},
 ): void {
   settleRunQueue({ status, drained: true, agentName: "root", notify });

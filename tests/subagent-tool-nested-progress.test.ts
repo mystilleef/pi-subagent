@@ -66,7 +66,7 @@ const NESTED_FINAL_LINE = serializeChildRecord({
         type: "toolCall",
         id: "tc-complete",
         name: "complete",
-        arguments: { outcome: "Success", status: "success" },
+        arguments: { outcome: "Success", status: "favorable" },
       },
     ],
     usage: { input: 1, output: 1, totalTokens: 2, cost: { total: 0 } },
@@ -220,7 +220,7 @@ ${emitMessageEnd({
       name: "complete",
       arguments: {
         outcome: "Outcome: completed",
-        status: "success",
+        status: "favorable",
       },
     },
   ],
@@ -613,6 +613,7 @@ exit 0
   expect(finalQuery?.rollup.statuses).toEqual({
     running: 0,
     success: 3,
+    unfavorable: 0,
     error: 0,
     cancelled: 1,
   });

@@ -1,7 +1,7 @@
 import { defineTool, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 
-export type CompleteStatus = "success" | "failure";
+export type CompleteStatus = "favorable" | "unfavorable" | "failed";
 
 export const completeParams = Type.Object({
   outcome: Type.String({
@@ -14,9 +14,9 @@ export const completeParams = Type.Object({
   // `const`, and a call without a valid status fails the whole run.
   status: Type.Unsafe<CompleteStatus>({
     type: "string",
-    enum: ["success", "failure"],
+    enum: ["favorable", "unfavorable", "failed"],
     description:
-      'Completion status: "success" only when the task was accomplished completely with the intended outcome; "failure" for any shortfall, with outcome naming the reason.',
+      'Completion verdict: "favorable" when completed and meeting the task\'s criteria (delivering requested work qualifies when no judgment is asked); "unfavorable" when the evaluation finished with a negative verdict, such as a review returning gaps rather than a pass; "failed" when the task could not be finished or reported, or your own work remains partial or misses its requirements (finding defects does not qualify). Name the reason in outcome for unfavorable or failed.',
   }),
 });
 
@@ -28,7 +28,7 @@ export const completeTool = defineTool({
   promptSnippet:
     "Complete the task and report the structured outcome and status.",
   promptGuidelines: [
-    "Call complete as your final action at the end of the attempt to report the outcome and status, whether the task succeeded or failed.",
+    'Call complete as your final action at the end of the attempt to report the outcome and status ("favorable", "unfavorable", or "failed").',
   ],
   parameters: completeParams,
   async execute(_toolCallId, params) {
@@ -45,7 +45,7 @@ export const completeTool = defineTool({
 // Judging the task alone matters: blaming the model for the missing call makes
 // it report finished work as a failure.
 const COMPLETE_REMINDER =
-  'Your previous response stands as the result. Call `complete` now to report it. Judge `status` by the task alone: "success" if that response accomplishes the task, "failure" if it falls short. Calling `complete` late never counts as a shortfall. Any other text gets discarded.';
+  'Your previous response stands as the result. Call `complete` now to report it. Judge `status` by the task alone: "favorable" if that response completes and meets the task\'s criteria, "unfavorable" if you finished evaluating and reached a negative verdict (such as gaps in a review), "failed" if you could not finish or report the work, or your own work remains partial or misses its requirements. Calling `complete` late never counts as a shortfall. Any other text gets discarded.';
 
 /**
  * Reminds the model once when it ends with a text response but never calls

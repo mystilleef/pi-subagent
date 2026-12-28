@@ -65,7 +65,13 @@ function makeValidOmitted(): NonNullable<UsageInstanceNode["omitted"]> {
     count: 3,
     totals: {
       instances: 3,
-      statuses: { running: 1, success: 1, error: 1, cancelled: 0 },
+      statuses: {
+        running: 1,
+        success: 1,
+        unfavorable: 0,
+        error: 1,
+        cancelled: 0,
+      },
       usage: makeUsage({
         input: 300,
         output: 120,
@@ -78,13 +84,25 @@ function makeValidOmitted(): NonNullable<UsageInstanceNode["omitted"]> {
       byAgent: {
         explorer: {
           instances: 2,
-          statuses: { running: 1, success: 1, error: 0, cancelled: 0 },
+          statuses: {
+            running: 1,
+            success: 1,
+            unfavorable: 0,
+            error: 0,
+            cancelled: 0,
+          },
           usage: explorerUsage,
           durationMs: 400,
         },
         worker: {
           instances: 1,
-          statuses: { running: 0, success: 0, error: 1, cancelled: 0 },
+          statuses: {
+            running: 0,
+            success: 0,
+            unfavorable: 0,
+            error: 1,
+            cancelled: 0,
+          },
           usage: workerUsage,
           durationMs: 500,
         },
@@ -131,7 +149,13 @@ describe("usage-accounting validation", () => {
         count: 0,
         totals: {
           instances: 0,
-          statuses: { running: 0, success: 0, error: 0, cancelled: 0 },
+          statuses: {
+            running: 0,
+            success: 0,
+            unfavorable: 0,
+            error: 0,
+            cancelled: 0,
+          },
           usage: createEmptyAdditiveUsage(),
           durationMs: 0,
           byAgent: {},
@@ -256,7 +280,13 @@ describe("usage-accounting validation", () => {
       ...base,
       totals: {
         ...base.totals,
-        statuses: { running: 2, success: 1, error: 0, cancelled: 0 },
+        statuses: {
+          running: 2,
+          success: 1,
+          unfavorable: 0,
+          error: 0,
+          cancelled: 0,
+        },
       },
     };
     expect(
@@ -293,7 +323,13 @@ describe("usage-accounting validation", () => {
           ...base.totals.byAgent,
           empty: {
             instances: 0,
-            statuses: { running: 0, success: 0, error: 0, cancelled: 0 },
+            statuses: {
+              running: 0,
+              success: 0,
+              unfavorable: 0,
+              error: 0,
+              cancelled: 0,
+            },
             usage: createEmptyAdditiveUsage(),
             durationMs: 0,
           },
@@ -427,7 +463,13 @@ describe("usage-accounting validation", () => {
           ...omittedBase,
           totals: {
             ...omittedBase.totals,
-            statuses: { running: 1, success: 1, error: 0, cancelled: 0 },
+            statuses: {
+              running: 1,
+              success: 1,
+              unfavorable: 0,
+              error: 0,
+              cancelled: 0,
+            },
           },
         },
       },
@@ -470,6 +512,7 @@ describe("usage-accounting rollups", () => {
     expect(rollup.statuses).toEqual({
       running: 2,
       success: 2,
+      unfavorable: 0,
       error: 1,
       cancelled: 1,
     });
@@ -483,7 +526,13 @@ describe("usage-accounting rollups", () => {
 
     expect(rollup.byAgent["planner"]).toEqual({
       instances: 1,
-      statuses: { running: 0, success: 1, error: 0, cancelled: 0 },
+      statuses: {
+        running: 0,
+        success: 1,
+        unfavorable: 0,
+        error: 0,
+        cancelled: 0,
+      },
       usage: makeUsage({ input: 10, output: 5, cost: 0.01, turns: 1 }),
       durationMs: 100,
     });
@@ -491,6 +540,7 @@ describe("usage-accounting rollups", () => {
     expect(rollup.byAgent["explorer"]?.statuses).toEqual({
       running: 2,
       success: 1,
+      unfavorable: 0,
       error: 0,
       cancelled: 0,
     });
@@ -499,6 +549,7 @@ describe("usage-accounting rollups", () => {
     expect(rollup.byAgent["worker"]?.statuses).toEqual({
       running: 0,
       success: 0,
+      unfavorable: 0,
       error: 1,
       cancelled: 1,
     });
@@ -523,6 +574,7 @@ describe("usage-accounting rollups", () => {
     expect(combined.statuses).toEqual({
       running: 0,
       success: 1,
+      unfavorable: 0,
       error: 1,
       cancelled: 0,
     });
@@ -560,7 +612,13 @@ describe("usage-accounting rollups", () => {
     });
     const omittedAgentRollup = {
       instances: 1,
-      statuses: { running: 0, success: 1, error: 0, cancelled: 0 },
+      statuses: {
+        running: 0,
+        success: 1,
+        unfavorable: 0,
+        error: 0,
+        cancelled: 0,
+      },
       usage: omittedUsage,
       durationMs: 150,
     };
@@ -573,7 +631,13 @@ describe("usage-accounting rollups", () => {
           count: 1,
           totals: {
             instances: 1,
-            statuses: { running: 0, success: 1, error: 0, cancelled: 0 },
+            statuses: {
+              running: 0,
+              success: 1,
+              unfavorable: 0,
+              error: 0,
+              cancelled: 0,
+            },
             usage: makeUsage({
               input: 40,
               output: 10,
@@ -640,7 +704,13 @@ describe("usage-accounting rollups", () => {
               ...base.totals.byAgent,
               explorer: {
                 ...base.totals.byAgent["explorer"],
-                statuses: { running: 9, success: 0, error: 0, cancelled: 0 },
+                statuses: {
+                  running: 9,
+                  success: 0,
+                  unfavorable: 0,
+                  error: 0,
+                  cancelled: 0,
+                },
               },
             },
           },
@@ -1020,13 +1090,25 @@ describe("usage-accounting bounded snapshot serialization", () => {
         count: 1,
         totals: {
           instances: 1,
-          statuses: { running: 0, success: 0, error: 1, cancelled: 0 },
+          statuses: {
+            running: 0,
+            success: 0,
+            unfavorable: 0,
+            error: 1,
+            cancelled: 0,
+          },
           usage: makeUsage({ input: 8, output: 2, cost: 0.01, turns: 1 }),
           durationMs: 40,
           byAgent: {
             explorer: {
               instances: 1,
-              statuses: { running: 0, success: 0, error: 1, cancelled: 0 },
+              statuses: {
+                running: 0,
+                success: 0,
+                unfavorable: 0,
+                error: 1,
+                cancelled: 0,
+              },
               usage: makeUsage({ input: 8, output: 2, cost: 0.01, turns: 1 }),
               durationMs: 40,
             },
@@ -1191,19 +1273,37 @@ describe("usage-accounting terminal descendant reconciliation", () => {
         count: 3,
         totals: {
           instances: 3,
-          statuses: { running: 2, success: 1, error: 0, cancelled: 0 },
+          statuses: {
+            running: 2,
+            success: 1,
+            unfavorable: 0,
+            error: 0,
+            cancelled: 0,
+          },
           usage: makeUsage({ input: 300, output: 100, cost: 0.3, turns: 4 }),
           durationMs: 250,
           byAgent: {
             [PROTO_AGENT]: {
               instances: 2,
-              statuses: { running: 1, success: 1, error: 0, cancelled: 0 },
+              statuses: {
+                running: 1,
+                success: 1,
+                unfavorable: 0,
+                error: 0,
+                cancelled: 0,
+              },
               usage: makeUsage({ input: 200, output: 60, cost: 0.2, turns: 3 }),
               durationMs: 250,
             },
             worker: {
               instances: 1,
-              statuses: { running: 1, success: 0, error: 0, cancelled: 0 },
+              statuses: {
+                running: 1,
+                success: 0,
+                unfavorable: 0,
+                error: 0,
+                cancelled: 0,
+              },
               usage: makeUsage({ input: 100, output: 40, cost: 0.1, turns: 1 }),
               durationMs: 0,
             },
@@ -1264,6 +1364,7 @@ describe("usage-accounting terminal descendant reconciliation", () => {
     expect(reconciled.omitted?.totals.statuses).toEqual({
       running: 0,
       success: 1,
+      unfavorable: 0,
       error: 0,
       cancelled: 2,
     });
@@ -1271,6 +1372,7 @@ describe("usage-accounting terminal descendant reconciliation", () => {
     expect(reconciled.omitted?.totals.byAgent[PROTO_AGENT]?.statuses).toEqual({
       running: 0,
       success: 1,
+      unfavorable: 0,
       error: 0,
       cancelled: 1,
     });
@@ -1280,6 +1382,7 @@ describe("usage-accounting terminal descendant reconciliation", () => {
     expect(reconciled.omitted?.totals.byAgent["worker"]?.statuses).toEqual({
       running: 0,
       success: 0,
+      unfavorable: 0,
       error: 0,
       cancelled: 1,
     });
@@ -1372,6 +1475,7 @@ describe("usage-accounting terminal snapshot reconciliation", () => {
     expect(snapshotRollup.statuses).toEqual({
       running: 0,
       success: rootRollup.statuses.success,
+      unfavorable: rootRollup.statuses.unfavorable,
       error: rootRollup.statuses.error,
       cancelled: rootRollup.statuses.cancelled + rootRollup.statuses.running,
     });
@@ -1436,6 +1540,7 @@ describe("usage-accounting terminal snapshot reconciliation", () => {
     expect(snapshot.omitted?.totals.statuses).toEqual({
       running: 0,
       success: 0,
+      unfavorable: 0,
       error: 0,
       cancelled: 11,
     });
@@ -1472,5 +1577,214 @@ describe("usage-accounting terminal snapshot reconciliation", () => {
     expect(snapshot.children[0]?.durationMs).toBeUndefined();
     expect(snapshot.children[1]?.status).toBe("success");
     expect(snapshot.children[1]?.durationMs).toBe(100);
+  });
+});
+
+describe("unfavorable accounting status", () => {
+  test("counts unfavorable root, nested child, and omitted descendant once under unfavorable alone", () => {
+    const omitted = {
+      count: 1,
+      totals: {
+        instances: 1,
+        statuses: {
+          running: 0,
+          success: 0,
+          unfavorable: 1,
+          error: 0,
+          cancelled: 0,
+        },
+        usage: makeUsage({ input: 5, output: 2, cost: 0.01, turns: 1 }),
+        durationMs: 40,
+        byAgent: {
+          reviewer: {
+            instances: 1,
+            statuses: {
+              running: 0,
+              success: 0,
+              unfavorable: 1,
+              error: 0,
+              cancelled: 0,
+            },
+            usage: makeUsage({ input: 5, output: 2, cost: 0.01, turns: 1 }),
+            durationMs: 40,
+          },
+        },
+      },
+    };
+    const root = makeNode({
+      id: "unfav-root",
+      agent: "planner",
+      status: "unfavorable",
+      durationMs: 100,
+      children: [
+        makeNode({
+          id: "unfav-child",
+          agent: "reviewer",
+          status: "unfavorable",
+          durationMs: 50,
+          omitted,
+        }),
+      ],
+    });
+
+    const rollup = computeSubtreeRollup(root);
+    expect(rollup.instances).toBe(3);
+    expect(rollup.statuses).toEqual({
+      running: 0,
+      success: 0,
+      unfavorable: 3,
+      error: 0,
+      cancelled: 0,
+    });
+    expect(rollup.byAgent["planner"]?.statuses.unfavorable).toBe(1);
+    expect(rollup.byAgent["reviewer"]?.statuses.unfavorable).toBe(2);
+  });
+
+  test("validates omitted version 1 status counts lacking unfavorable as 0", () => {
+    const legacyStatuses = { running: 0, success: 1, error: 0, cancelled: 0 };
+    const tree = {
+      ...makeNode({ id: "legacy-root", status: "success", durationMs: 10 }),
+      omitted: {
+        count: 1,
+        totals: {
+          instances: 1,
+          statuses: legacyStatuses,
+          usage: makeUsage({ input: 1, output: 1, cost: 0.001, turns: 1 }),
+          durationMs: 10,
+          byAgent: {
+            worker: {
+              instances: 1,
+              statuses: legacyStatuses,
+              usage: makeUsage({ input: 1, output: 1, cost: 0.001, turns: 1 }),
+              durationMs: 10,
+            },
+          },
+        },
+      },
+    };
+
+    const res = validateUsageTree(tree, { requireTerminal: true });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.value.omitted?.totals.statuses.unfavorable).toBe(0);
+    expect(
+      res.value.omitted?.totals.byAgent["worker"]?.statuses.unfavorable,
+    ).toBe(0);
+  });
+
+  test.each([
+    ["negative", -1],
+    ["fractional", 0.5],
+    ["string", "1"],
+    ["undefined", undefined],
+  ])(
+    "rejects tree when unfavorable count is present and %s",
+    (_label, badValue) => {
+      const base = makeValidOmitted();
+      const res = validateUsageTree({
+        ...makeNode(),
+        omitted: {
+          count: base.count,
+          totals: {
+            ...base.totals,
+            statuses: {
+              ...base.totals.statuses,
+              unfavorable: badValue,
+            },
+          },
+        },
+      });
+      expect(res.ok).toBe(false);
+    },
+  );
+
+  test.each(["running", "success", "error", "cancelled"] as const)(
+    "rejects tree when required status count %s is absent",
+    (missingKey) => {
+      const base = makeValidOmitted();
+      const statuses: Record<string, unknown> = { ...base.totals.statuses };
+      delete statuses[missingKey];
+      const res = validateUsageTree({
+        ...makeNode(),
+        omitted: {
+          count: base.count,
+          totals: { ...base.totals, statuses },
+        },
+      });
+      expect(res.ok).toBe(false);
+    },
+  );
+
+  test("rejects tree when unfavorable counts miss instance, omitted, or byAgent sums", () => {
+    const usage = makeUsage({ input: 1, output: 1, cost: 0.001, turns: 1 });
+    const makeTreeWith = (
+      totalUnfav: number,
+      agentUnfav: number,
+      count: number,
+    ) => ({
+      ...makeNode(),
+      omitted: {
+        count,
+        totals: {
+          instances: count,
+          statuses: {
+            running: 0,
+            success: 0,
+            unfavorable: totalUnfav,
+            error: 0,
+            cancelled: 0,
+          },
+          usage,
+          durationMs: 10,
+          byAgent: {
+            reviewer: {
+              instances: count,
+              statuses: {
+                running: 0,
+                success: 0,
+                unfavorable: agentUnfav,
+                error: 0,
+                cancelled: 0,
+              },
+              usage,
+              durationMs: 10,
+            },
+          },
+        },
+      },
+    });
+
+    expect(validateUsageTree(makeTreeWith(2, 2, 1)).ok).toBe(false);
+    expect(validateUsageTree(makeTreeWith(1, 0, 1)).ok).toBe(false);
+  });
+
+  test("preserves unfavorable counts across trimming and terminal reconciliation", () => {
+    const children = Array.from({ length: 55 }, (_, idx) =>
+      makeNode({
+        id: `trim-unfav-${idx + 1}`,
+        instanceName: `trim-unfav-${idx + 1}`,
+        ordinal: idx + 1,
+        startedAt: 1_100 + idx,
+        status: idx % 2 === 0 ? "unfavorable" : "running",
+        durationMs: idx % 2 === 0 ? 50 : undefined,
+      }),
+    );
+    const root = makeNode({
+      id: "root-trim-unfav",
+      startedAt: 1_000,
+      status: "unfavorable",
+      durationMs: 500,
+      children,
+    });
+
+    const snapshot = serializeUsageSnapshot(root);
+    expect(snapshot.status).toBe("unfavorable");
+    const rollup = computeSubtreeRollup(snapshot);
+    expect(rollup.statuses.unfavorable).toBe(1 + 28);
+    expect(rollup.statuses.cancelled).toBe(27);
+    expect(rollup.statuses.running).toBe(0);
+    expect(validateUsageTree(snapshot, { requireTerminal: true }).ok).toBe(
+      true,
+    );
   });
 });

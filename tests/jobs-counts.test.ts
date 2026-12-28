@@ -31,6 +31,7 @@ describe("batch counts formatting", () => {
       input: states(
         "success",
         "running",
+        "unfavorable",
         "success",
         "error",
         "running",
@@ -38,7 +39,7 @@ describe("batch counts formatting", () => {
         "running",
       ),
       styled:
-        "[success]✓2[/success] [error]✗1[/error] [error]⊘1[/error] [accent]⟳3[/accent]",
+        "[success]✓2[/success] [warning]△1[/warning] [error]✗1[/error] [error]⊘1[/error] [accent]⟳3[/accent]",
     },
     {
       name: "omits statuses without states",

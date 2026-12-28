@@ -1445,7 +1445,13 @@ describe("live progress accounting integration", () => {
         count: 2,
         totals: {
           instances: 2,
-          statuses: { running: 2, success: 0, error: 0, cancelled: 0 },
+          statuses: {
+            running: 2,
+            success: 0,
+            unfavorable: 0,
+            error: 0,
+            cancelled: 0,
+          },
           usage: {
             input: 4,
             output: 2,
@@ -1458,7 +1464,13 @@ describe("live progress accounting integration", () => {
           byAgent: {
             helper: {
               instances: 2,
-              statuses: { running: 2, success: 0, error: 0, cancelled: 0 },
+              statuses: {
+                running: 2,
+                success: 0,
+                unfavorable: 0,
+                error: 0,
+                cancelled: 0,
+              },
               usage: {
                 input: 4,
                 output: 2,
@@ -2172,4 +2184,32 @@ describe("expanded progress card usage tree", () => {
       resetUsageLedger();
     }
   });
+});
+
+test("renderSubagentProgress renders unfavorable card with warning icon, muted label, body, and pending bg", () => {
+  createProgressState("unfav-1", "reviewer", "review PR", "calm-owl");
+  finalizeProgressState(
+    "unfav-1",
+    "two blocking gaps found",
+    "two blocking gaps found",
+    "unfavorable",
+  );
+  const theme = makeMarkerTheme();
+  const component = renderSubagentProgress(
+    {
+      customType: "subagent-progress",
+      content: "",
+      display: true,
+      details: { requestId: "unfav-1" },
+    },
+    { expanded: false },
+    theme,
+  );
+  const text = renderText(component);
+  expect(text).toContain("<warning>△</warning>");
+  expect(text).toContain("<muted>[unfavorable]</muted>");
+  expect(text).toContain("two blocking gaps found");
+  expect(text).toContain("[toolPendingBg]");
+  expect(text).not.toContain("<error>");
+  expect(text).not.toContain("[toolErrorBg]");
 });

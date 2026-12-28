@@ -1,5 +1,6 @@
 import type { Message } from "@earendil-works/pi-ai";
 import type { AgentScope } from "../agent/agents.js";
+import type { CompleteStatus } from "../child/complete-extension.js";
 import type { TerminationMetadata } from "../child/termination.js";
 
 /** Registered delegation tool name; child events and activity match on it. */
@@ -57,6 +58,7 @@ export interface SingleResult {
   termination?: TerminationMetadata | undefined;
   thinkingWarning?: string | undefined;
   outcome?: string | undefined;
+  verdict?: CompleteStatus | undefined;
 }
 
 export interface SubagentDetails {
@@ -78,7 +80,8 @@ export type OnUpdateCallback = (partial: {
   details: SubagentDetails;
 }) => void;
 
-export type AccountingStatus = "running" | "success" | "error" | "cancelled";
+export type AccountingStatus =
+  "running" | "success" | "unfavorable" | "error" | "cancelled";
 
 export interface AdditiveUsage {
   input: number;
@@ -92,6 +95,7 @@ export interface AdditiveUsage {
 export interface StatusCounts {
   running: number;
   success: number;
+  unfavorable: number;
   error: number;
   cancelled: number;
 }

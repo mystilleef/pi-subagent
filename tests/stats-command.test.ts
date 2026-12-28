@@ -161,7 +161,13 @@ describe("statsCommandHandler", () => {
         }),
         omitted: makeOmitted("worker", {
           instances: 2,
-          statuses: { running: 0, success: 1, error: 1, cancelled: 0 },
+          statuses: {
+            running: 0,
+            success: 1,
+            unfavorable: 0,
+            error: 1,
+            cancelled: 0,
+          },
           usage: makeUsage({
             input: 40,
             output: 20,
@@ -552,7 +558,13 @@ describe("statsCommandHandler", () => {
           ],
           omitted: makeOmitted("searcher", {
             instances: 1,
-            statuses: { running: 0, success: 1, error: 0, cancelled: 0 },
+            statuses: {
+              running: 0,
+              success: 1,
+              unfavorable: 0,
+              error: 0,
+              cancelled: 0,
+            },
             usage: makeUsage({ input: 30, output: 15, cost: 0.003, turns: 1 }),
             durationMs: 600,
           }),
@@ -563,7 +575,7 @@ describe("statsCommandHandler", () => {
       ).map(plain);
       expect(oldOutput).toContain("shared-falcon (run-old)");
       expect(oldOutput).toContain("1 instance");
-      expect(oldOutput).toContain("✓0 ✗1 ⊘0 ⟳0");
+      expect(oldOutput).toContain("✓0 △0 ✗1 ⊘0 ⟳0");
       expect(oldOutput).toContain("↑10 ↓5");
       expect(oldOutput).toContain("$0.0010");
       expect(oldOutput).toContain("0.5s");
@@ -571,7 +583,7 @@ describe("statsCommandHandler", () => {
       const newLines = (newOutput ?? "").split("\n");
       expect(newOutput).toContain("shared-falcon (run-new)");
       expect(newOutput).toContain("4 instances");
-      expect(newOutput).toContain("✓2 ✗0 ⊘0 ⟳2");
+      expect(newOutput).toContain("✓2 △0 ✗0 ⊘0 ⟳2");
       expect(newOutput).toContain("↑200 ↓85 R10");
       expect(newOutput).toContain("$0.0200");
       expect(newLines[0]).not.toContain("8s");
@@ -628,7 +640,7 @@ describe("statsCommandHandler", () => {
     const [output] = (await runStats("par-run")).map(plain);
     expect(output).toContain("par-run (root-par)");
     expect(output).toContain("3 instances");
-    expect(output).toContain("✓3 ✗0 ⊘0 ⟳0");
+    expect(output).toContain("✓3 △0 ✗0 ⊘0 ⟳0");
     expect(output).toContain("$0.0000");
     expect(output).toContain("4.0s");
     expect(output).not.toContain("6.0s");
@@ -764,7 +776,13 @@ describe("statsCommandHandler", () => {
         ],
         omitted: makeOmitted("worker", {
           instances: 1,
-          statuses: { running: 0, success: 1, error: 0, cancelled: 0 },
+          statuses: {
+            running: 0,
+            success: 1,
+            unfavorable: 0,
+            error: 0,
+            cancelled: 0,
+          },
           usage: makeUsage({ cost: 0.001 }),
           durationMs: 10,
         }),
@@ -838,7 +856,7 @@ describe("statsCommandHandler", () => {
       2_000,
     ).render(80);
     expect(lines[0]?.trimEnd()).toBe(
-      "planner nodur-run (nodur-root) · 2 instances · ✓2 ✗0 ⊘0 ⟳0 · ↑0 ↓0 · $0.0000",
+      "planner nodur-run (nodur-root) · 2 instances · ✓2 △0 ✗0 ⊘0 ⟳0 · ↑0 ↓0 · $0.0000",
     );
     const leaf = lines.find((line) => line.includes("nodur-leaf")) as string;
     expect(leaf?.trimEnd()).toBe("  ✓ worker nodur-leaf · $0.0000");

@@ -1,4 +1,5 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
+import fs from "node:fs";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { TextContent } from "@earendil-works/pi-ai";
@@ -41,6 +42,7 @@ import {
   shellQuote,
   waitForRunJobsCleared,
   waitForSentMessageCount,
+  withEnv,
 } from "./helpers.js";
 
 setupHooks();
@@ -139,7 +141,7 @@ test("subagent tool with custom tools allows child to call complete", async () =
           type: "toolCall",
           id: "tc-custom-complete",
           name: "complete",
-          arguments: { outcome: "custom tools completed", status: "success" },
+          arguments: { outcome: "custom tools completed", status: "favorable" },
         },
       ],
     },
@@ -188,7 +190,9 @@ Custom prompt.`,
   expect((result.details as SubagentDetails).results[0]?.outcome).toBe(
     "custom tools completed",
   );
-  expect((result.content[0] as TextContent).text).toBe("(no output)");
+  expect((result.content[0] as TextContent).text).toBe(
+    "(no result text) custom tools completed",
+  );
 });
 
 test("subagent tool sends result card when fake pi exits normally", async () => {
@@ -249,7 +253,7 @@ ${emitMessageEnd({
       name: "complete",
       arguments: {
         outcome: "Outcome: completed after timeout",
-        status: "success",
+        status: "favorable",
       },
     },
   ],
@@ -313,7 +317,7 @@ ${emitChildRecord({
           name: "complete",
           arguments: {
             outcome: "Success",
-            status: "success",
+            status: "favorable",
           },
         },
       ],
@@ -360,7 +364,7 @@ test("subagent tool keeps long semantic parent fields without truncation", async
           type: "toolCall",
           id: "tc-complete",
           name: "complete",
-          arguments: { outcome: "Success", status: "success" },
+          arguments: { outcome: "Success", status: "favorable" },
         },
       ],
       usage: { input: 1, output: 1, totalTokens: 2, cost: { total: 0.001 } },
@@ -403,7 +407,7 @@ test("subagent tool returns semantic parent text while preserving full details",
           type: "toolCall",
           id: "tc-complete",
           name: "complete",
-          arguments: { outcome: "Success", status: "success" },
+          arguments: { outcome: "Success", status: "favorable" },
         },
       ],
       model: "gpt-4",
@@ -531,7 +535,7 @@ ${emitMessageEnd({
       name: "complete",
       arguments: {
         outcome: "Success",
-        status: "success",
+        status: "favorable",
       },
     },
   ],
@@ -723,7 +727,7 @@ ${emitMessageEnd({
       name: "complete",
       arguments: {
         outcome: "Success",
-        status: "success",
+        status: "favorable",
       },
     },
   ],
@@ -822,7 +826,7 @@ ${emitMessageEnd({
       name: "complete",
       arguments: {
         outcome: "Success",
-        status: "success",
+        status: "favorable",
       },
     },
   ],
@@ -903,7 +907,7 @@ test("subagent tool successful run with complete tool preserves outcome in detai
           type: "toolCall",
           id: "tc-complete-1",
           name: "complete",
-          arguments: { outcome: "Successfully done", status: "success" },
+          arguments: { outcome: "Successfully done", status: "favorable" },
         },
       ],
     },
@@ -965,7 +969,7 @@ test("subagent tool with tool-only complete preserves outcome with empty finalOu
           name: "complete",
           arguments: {
             outcome: "Only completed without text",
-            status: "success",
+            status: "favorable",
           },
         },
       ],
@@ -1005,7 +1009,9 @@ exit 0
     "Only completed without text",
   );
   expect(result.details.results[0]?.finalOutput).toBe("");
-  expect((result.content[0] as TextContent).text).toBe("(no output)");
+  expect((result.content[0] as TextContent).text).toBe(
+    "(no result text) Only completed without text",
+  );
 });
 
 test("subagent tool failure keeps existing content/error semantics with no outcome field", async () => {
@@ -1022,7 +1028,7 @@ test("subagent tool failure keeps existing content/error semantics with no outco
           name: "complete",
           arguments: {
             outcome: "Failed outcome but it will be ignored",
-            status: "success",
+            status: "favorable",
           },
         },
       ],
@@ -1096,7 +1102,7 @@ test("subagent tool reported failure notifies, sends parent text and agrees on e
           name: "complete",
           arguments: {
             outcome: "missing required spec",
-            status: "failure",
+            status: "failed",
           },
         },
       ],
@@ -1128,6 +1134,7 @@ exit 0
     "(failed) Agent failed: missing required spec\n\nPartial work remains.",
   );
   const details = resultMessage?.details as SubagentDetails;
+  expect(details.results[0]?.verdict).toBe("failed");
   expect(details.results[0]?.outcome).toBeUndefined();
   expect(details.results[0]?.errorMessage).toBe(
     "Agent failed: missing required spec",
@@ -1213,5 +1220,246 @@ exit 0
     if (row.assistantText === undefined) {
       expect(resultMessage?.content).not.toContain("\n\n");
     }
+  },
+);
+
+test.each([
+  {
+    verdict: "unfavorable" as const,
+    expectedStatus: "unfavorable" as const,
+    outcome: "criteria not met",
+    body: "See sections 2 and 4 of the audit.",
+  },
+  {
+    verdict: "favorable" as const,
+    expectedStatus: "success" as const,
+    outcome: "all checks passed",
+    body: "Every requirement is satisfied.",
+  },
+])(
+  "subagent tool root $verdict delivers verdict, content without outcome, and mapped statuses",
+  async ({ verdict, expectedStatus, outcome, body }) => {
+    const notices: Array<{ message: string; level: string }> = [];
+    const sentMessages: SendMessageArg[] = [];
+    const appendEntries: Array<{ customType: string; data: unknown }> = [];
+    const assistant = serializeChildRecord({
+      type: "message_end",
+      message: {
+        role: "assistant",
+        content: [
+          { type: "text", text: body },
+          {
+            type: "toolCall",
+            id: "tc-verdict",
+            name: "complete",
+            arguments: { outcome, status: verdict },
+          },
+        ],
+        usage: { input: 1, output: 1, totalTokens: 2, cost: { total: 0 } },
+      },
+    });
+    const { tool, cwd } = await setupTest({
+      sendMessage: (msg) => sentMessages.push(msg),
+      appendEntry: (customType, data) =>
+        appendEntries.push({ customType, data }),
+      piScript: `#!/bin/sh
+printf '%s\\n' ${shellQuote(assistant)}
+${emitAgentEnd([])}
+exit 0
+`,
+    });
+    await runTool(
+      tool,
+      { agent: "hang", task: "review" },
+      notifyContext(cwd, notices),
+    );
+    await waitForSentMessageCount(sentMessages, 2);
+    const requestId = requestIdOf(sentMessages);
+    expect(notices).toEqual([]);
+    const resultMessage = sentMessages.at(-1);
+    expect(resultMessage?.customType).toBe("subagent-result");
+    expect(resultMessage?.content).toBe(body);
+    const details = resultMessage?.details as SubagentDetails;
+    expect(details.results[0]?.verdict).toBe(verdict);
+    expect(details.results[0]?.outcome).toBe(outcome);
+    expect(details.usageTree?.status).toBe(expectedStatus);
+    expect(queryInstanceUsage(requestId)?.instance.status).toBe(expectedStatus);
+    expect(getProgressState(requestId)?.status).toBe(expectedStatus);
+    expect(appendEntries).toHaveLength(1);
+    const persisted = appendEntries[0]?.data as {
+      run?: { status?: string } | undefined;
+    };
+    expect(persisted.run?.status).toBe(expectedStatus);
+  },
+);
+
+test.each(["favorable", "unfavorable"] as const)(
+  "subagent tool nested %s delivers identical content and keeps verdict in details",
+  async (verdict) => {
+    const body = "Nested review body.";
+    const outcome = `nested ${verdict} summary`;
+    const notices: Array<{ message: string; level: string }> = [];
+    const assistant = serializeChildRecord({
+      type: "message_end",
+      message: {
+        role: "assistant",
+        content: [
+          { type: "text", text: body },
+          {
+            type: "toolCall",
+            id: "tc-nested",
+            name: "complete",
+            arguments: { outcome, status: verdict },
+          },
+        ],
+        usage: { input: 1, output: 1, totalTokens: 2, cost: { total: 0 } },
+      },
+    });
+    await withEnv({ PI_SUBAGENT_DEPTH: "1" }, async () => {
+      const { tool, cwd } = await setupTest({
+        piScript: `#!/bin/sh
+printf '%s\\n' ${shellQuote(assistant)}
+${emitAgentEnd([])}
+exit 0
+`,
+      });
+      const result = await runTool(
+        tool,
+        { agent: "hang", task: "nested review" },
+        notifyContext(cwd, notices),
+      );
+      expect(notices).toEqual([]);
+      expect((result.content[0] as TextContent).text).toBe(body);
+      expect(result.details.results[0]?.verdict).toBe(verdict);
+      expect(result.details.results[0]?.outcome).toBe(outcome);
+    });
+  },
+);
+
+test("subagent tool aborted after child emits complete call records cancelled with no verdict", async () => {
+  const sentMessages: SendMessageArg[] = [];
+  const assistant = serializeChildRecord({
+    type: "message_end",
+    message: {
+      role: "assistant",
+      content: [
+        { type: "text", text: "Done." },
+        {
+          type: "toolCall",
+          id: "tc-done",
+          name: "complete",
+          arguments: { outcome: "finished", status: "favorable" },
+        },
+      ],
+    },
+  });
+  const { tool, cwd } = await setupTest({
+    sendMessage: (msg) => sentMessages.push(msg),
+    piScript: `#!/bin/sh
+printf '%s\\n' ${shellQuote(assistant)}
+sleep 10
+`,
+  });
+  const controller = new AbortController();
+  let sawCompleteCall = false;
+  const result = await withEnv({ PI_SUBAGENT_DEPTH: "1" }, () =>
+    tool.execute(
+      "test-tool-call",
+      { agent: "hang", task: "cancelled" },
+      controller.signal,
+      (partial) => {
+        const hasComplete =
+          partial.details.results[0]?.progress?.toolCalls.some(
+            (call) => call.id === "tc-done",
+          );
+        if (hasComplete && !controller.signal.aborted) {
+          sawCompleteCall = true;
+          controller.abort("cancelled after complete");
+        }
+      },
+      makeBareCtx(cwd),
+    ),
+  );
+  expect(sawCompleteCall).toBe(true);
+  expect((result.content[0] as TextContent).text).toBe("Canceled");
+  expect(result.details.results[0]?.verdict).toBeUndefined();
+  expect(result.details.usageTree?.status).toBe("cancelled");
+  const requestId = requestIdOf(sentMessages);
+  expect(getProgressState(requestId)?.status).toBe("cancelled");
+});
+
+test.each([
+  {
+    reported: "favorable",
+    verdict: "favorable",
+    status: "success",
+    content: "Full report.",
+  },
+  {
+    reported: "unfavorable",
+    verdict: "unfavorable",
+    status: "unfavorable",
+    content: "Full report.",
+  },
+  {
+    reported: "failed",
+    verdict: undefined,
+    status: "cancelled",
+    content: "Canceled",
+  },
+] as const)(
+  "subagent tool aborted after settling a $reported report ends $status",
+  async ({ reported, verdict, status, content }) => {
+    const sentMessages: SendMessageArg[] = [];
+    const assistant = serializeChildRecord({
+      type: "message_end",
+      message: {
+        role: "assistant",
+        content: [
+          { type: "text", text: "Full report." },
+          {
+            type: "toolCall",
+            id: "tc-done",
+            name: "complete",
+            arguments: { outcome: "finished", status: reported },
+          },
+        ],
+      },
+    });
+    const { tool, cwd } = await setupTest({
+      sendMessage: (msg) => sentMessages.push(msg),
+      piScript: `#!/bin/sh
+printf '%s\\n' ${shellQuote(assistant)}
+exit 0
+`,
+    });
+    const controller = new AbortController();
+    // Prompt cleanup runs after the child's verdict settles and before the
+    // orchestrator reads it, so aborting there hits that gap every time.
+    const unlink = fs.promises.unlink;
+    const unlinkSpy = spyOn(fs.promises, "unlink").mockImplementation(
+      (file) => {
+        controller.abort("cancelled after settling");
+        return unlink(file);
+      },
+    );
+    let result: AgentToolResult<SubagentDetails>;
+    try {
+      result = await withEnv({ PI_SUBAGENT_DEPTH: "1" }, () =>
+        runTool(
+          tool,
+          { agent: "hang", task: "late abort" },
+          makeBareCtx(cwd),
+          controller.signal,
+        ),
+      );
+      expect(unlinkSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      unlinkSpy.mockRestore();
+    }
+    expect((result.content[0] as TextContent).text).toBe(content);
+    expect(result.details.results[0]?.verdict).toBe(verdict);
+    expect(result.details.usageTree?.status).toBe(status);
+    expect(getProgressState(requestIdOf(sentMessages))?.status).toBe(status);
   },
 );

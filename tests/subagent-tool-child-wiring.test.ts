@@ -44,6 +44,7 @@ import {
   shellQuote,
   waitForRunJobsCleared,
   waitForSentMessageCount,
+  withEnv,
 } from "./helpers.js";
 
 setupHooks();
@@ -88,7 +89,7 @@ ${emitMessageEnd({
       type: "toolCall",
       id: "tc-complete",
       name: "complete",
-      arguments: { outcome: "Success", status: "success" },
+      arguments: { outcome: "Success", status: "favorable" },
     },
   ],
   provider: "openai",
@@ -1131,7 +1132,7 @@ if [ "$PI_SUBAGENT_DEPTH" = "1" ]; then
         type: "toolCall",
         id: "tc-complete",
         name: "complete",
-        arguments: { outcome: "Success", status: "success" },
+        arguments: { outcome: "Success", status: "favorable" },
       },
     ],
     usage: {
@@ -1154,7 +1155,7 @@ ${emitMessageEnd({
       type: "toolCall",
       id: "tc-complete",
       name: "complete",
-      arguments: { outcome: "Success", status: "success" },
+      arguments: { outcome: "Success", status: "favorable" },
     },
   ],
   usage: {
@@ -1214,6 +1215,145 @@ exit 0
   expect(rollup?.usage.output).toBe(16);
   expect(rollup?.usage.cost).toBeCloseTo(0.07, 10);
 });
+
+test.each([
+  {
+    parentVerdict: "favorable" as const,
+    parentStatus: "success" as const,
+    childVerdict: "unfavorable" as const,
+    childStatus: "unfavorable" as const,
+  },
+  {
+    parentVerdict: "unfavorable" as const,
+    parentStatus: "unfavorable" as const,
+    childVerdict: "favorable" as const,
+    childStatus: "success" as const,
+  },
+])(
+  "cross-process nested subagent isolates parent verdict $parentVerdict from child verdict $childVerdict",
+  async ({ parentVerdict, parentStatus, childVerdict, childStatus }) => {
+    const sentMessages: SendMessageArg[] = [];
+    const { binDir, cwd } = await setupFakePi();
+    const childRunnerPath = path.join(cwd, "nested-verdict-runner.ts");
+    const childReportPath = path.join(cwd, "child-verdict.json");
+    const orchestratorPath = path.resolve(
+      "src/orchestration/subagent-orchestrator.ts",
+    );
+    const processPath = path.resolve("src/child/process.ts");
+    await writeFile(
+      childRunnerPath,
+      `import { writeFileSync } from "node:fs";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { setDefaultSleepInhibitorAcquirer } from ${JSON.stringify(processPath)};
+import { startSubagentJob, formatSubagentToolResult } from ${JSON.stringify(orchestratorPath)};
+
+process.argv[1] = "not-pi";
+setDefaultSleepInhibitorAcquirer(async () => ({ async release() {} }));
+
+const fakePi = {
+  getThinkingLevel: () => "off",
+  sendMessage: () => {},
+} as unknown as ExtensionAPI;
+
+const ctx = {
+  cwd: process.cwd(),
+  hasUI: false,
+  modelRegistry: { find: () => undefined },
+} as unknown as ExtensionContext;
+
+const res = await startSubagentJob(fakePi, ctx, { agent: "hang", task: "nested child" });
+const toolResult = formatSubagentToolResult("hang", res);
+writeFileSync(
+  ${JSON.stringify(childReportPath)},
+  JSON.stringify({
+    verdict: toolResult.details.results[0]?.verdict,
+    status: toolResult.details.usageTree?.status,
+  }),
+);
+process.stdout.write(
+  JSON.stringify({
+    type: ${JSON.stringify(PI_EVENT_TYPES.messageEnd)},
+    message: {
+      role: "toolResult",
+      toolCallId: "gc-verdict",
+      toolName: "subagent",
+      content: toolResult.content,
+      details: toolResult.details,
+      isError: false,
+      timestamp: Date.now(),
+    },
+  }) + "\\n",
+);
+`,
+    );
+
+    await installFakePi(
+      binDir,
+      `#!/bin/sh
+if [ "$PI_SUBAGENT_DEPTH" = "1" ]; then
+  ${shellQuote(process.execPath)} run ${shellQuote(childRunnerPath)}
+  ${emitMessageEnd({
+    role: "assistant",
+    content: [
+      { type: "text", text: "parent report" },
+      {
+        type: "toolCall",
+        id: "tc-parent",
+        name: "complete",
+        arguments: { outcome: "parent outcome", status: parentVerdict },
+      },
+    ],
+  })}
+  ${emitAgentEnd()}
+  exit 0
+fi
+${emitMessageEnd({
+  role: "assistant",
+  content: [
+    { type: "text", text: "child report" },
+    {
+      type: "toolCall",
+      id: "tc-child",
+      name: "complete",
+      arguments: { outcome: "child outcome", status: childVerdict },
+    },
+  ],
+})}
+${emitAgentEnd()}
+exit 0
+`,
+    );
+
+    const tool = getSubagentTool({
+      sendMessage: (msg) => sentMessages.push(msg),
+    });
+    await withEnv({ PI_SUBAGENT_DEPTH: "0" }, async () => {
+      const started = await runTool(
+        tool,
+        { agent: "hang", task: "nested verdict parent" },
+        makeBareCtx(cwd),
+      );
+      expect((started.content[0] as TextContent).text).toContain("started");
+
+      await waitForSentMessageCount(sentMessages, 2);
+      await waitForRunJobsCleared();
+
+      const terminalMsg = sentMessages.at(-1);
+      expect(terminalMsg?.content).toBe("parent report");
+      const details = terminalMsg?.details as SubagentDetails;
+      expect(details.results[0]?.verdict).toBe(parentVerdict);
+      expect(details.usageTree?.status).toBe(parentStatus);
+      expect(details.usageTree?.children).toHaveLength(1);
+      expect(details.usageTree?.children[0]?.status).toBe(childStatus);
+
+      const childReport = JSON.parse(
+        await Bun.file(childReportPath).text(),
+      ) as { verdict?: string; status?: string };
+      expect(childReport.verdict).toBe(childVerdict);
+      expect(childReport.status).toBe(childStatus);
+    });
+  },
+);
 
 test("tool-result message_end delivers subagent usageTree once despite agent_end replay without expanding debug fields", async () => {
   const sentMessages: SendMessageArg[] = [];
@@ -1277,7 +1417,7 @@ test("tool-result message_end delivers subagent usageTree once despite agent_end
         type: "toolCall",
         id: "tc-complete",
         name: "complete",
-        arguments: { outcome: "Success", status: "success" },
+        arguments: { outcome: "Success", status: "favorable" },
       },
     ],
     usage: {

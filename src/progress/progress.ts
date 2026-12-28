@@ -181,7 +181,9 @@ function makeProgressBodyBlock(
   if (state.status === "error" || state.status === "cancelled") {
     return makeStoppedProgressBody(state, theme);
   }
-  if (state.status === "success") return makeSuccessProgressBody(state, theme);
+  if (state.status === "success" || state.status === "unfavorable") {
+    return makeOutputProgressBody(state, theme);
+  }
   return undefined;
 }
 
@@ -218,7 +220,7 @@ function makeStoppedProgressBody(
   return new Text(style(theme, "error", state.errorText), CARD_BODY_INDENT, 0);
 }
 
-function makeSuccessProgressBody(
+function makeOutputProgressBody(
   state: SubagentProgressState,
   theme: SubagentTheme,
 ): Text | undefined {

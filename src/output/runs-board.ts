@@ -92,6 +92,7 @@ function sortByStartTimeDesc(
 const BOARD_SECTIONS: [string, ProgressStatus][] = [
   ["ACTIVE", "running"],
   ["FAILED", "error"],
+  ["UNFAVORABLE", "unfavorable"],
   ["CANCELLED", "cancelled"],
   ["SUCCEEDED", "success"],
 ];

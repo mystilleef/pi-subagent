@@ -25,7 +25,7 @@ export {
   detectMessageError,
   extractFinalOutputFromMessages,
   findLastAssistantTextMessage,
-  hasSubagentFailed,
+  getResultTerminalStatus,
 } from "./message-utils.js";
 export {
   EXTENSION_DISCOVERY_CACHE_TTL_MS,

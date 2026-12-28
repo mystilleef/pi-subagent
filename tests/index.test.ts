@@ -627,7 +627,7 @@ describe("index.ts", () => {
       const notifyWidth = boardWidth - 2;
       expect(notices[1]).toBe(
         [
-          "worker swift-fox (cmd-run-1) · 1 instance · ✓1 ✗0 ⊘0 ⟳0 · ↑40 ↓15 R5 · $0.0120 · 1.2s",
+          "worker swift-fox (cmd-run-1) · 1 instance · ✓1 △0 ✗0 ⊘0 ⟳0 · ↑40 ↓15 R5 · $0.0120 · 1.2s",
           "✓ worker swift-fox · 1.2s · $0.0120",
         ]
           .map((line) => line.padEnd(notifyWidth))
@@ -1083,6 +1083,7 @@ describe("index.ts", () => {
                   statuses: {
                     running: 0,
                     success: 1,
+                    unfavorable: 0,
                     error: 0,
                     cancelled: 0,
                   },
@@ -1101,6 +1102,7 @@ describe("index.ts", () => {
                       statuses: {
                         running: 0,
                         success: 1,
+                        unfavorable: 0,
                         error: 0,
                         cancelled: 0,
                       },

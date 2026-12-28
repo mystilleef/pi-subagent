@@ -3,9 +3,10 @@ import { type FileHandle, mkdir, open, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { AgentToolUpdateCallback } from "@earendil-works/pi-agent-core";
 import type { TextContent } from "@earendil-works/pi-ai";
-import type {
-  AgentToolResult,
-  ExtensionContext,
+import {
+  type AgentToolResult,
+  DefaultResourceLoader,
+  type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { SUBAGENT_RESULT_CONTRACT } from "../src/child/prompt-contract.js";
 import {
@@ -149,7 +150,7 @@ case "$text" in
         type: "toolCall",
         id: "tc-complete",
         name: "complete",
-        arguments: { outcome: "Success", status: "success" },
+        arguments: { outcome: "Success", status: "favorable" },
       },
     ],
     usage: { input: 1, output: 1, totalTokens: 2, cost: { total: 0 } },
@@ -162,7 +163,7 @@ case "$text" in
         type: "toolCall",
         id: "tc-complete",
         name: "complete",
-        arguments: { outcome: "Success", status: "success" },
+        arguments: { outcome: "Success", status: "favorable" },
       },
     ],
     usage: { input: 1, output: 1, totalTokens: 2, cost: { total: 0 } },
@@ -357,6 +358,76 @@ Prompt`,
   expect(getProgressState(requestId)?.status).toBe("error");
   expect(getProgressState(requestId)?.errorText).toContain("missing-skill");
   expect(listRunJobs()).toHaveLength(0);
+});
+
+test("positive-depth subagent tool cancels during skill discovery without a verdict", async () => {
+  const controller = new AbortController();
+  const sentMessages: SendMessageArg[] = [];
+  const originalReload = DefaultResourceLoader.prototype.reload;
+  let releaseReload!: () => void;
+  let enteredReload!: () => void;
+  const reloadEntered = new Promise<void>((resolve) => {
+    enteredReload = resolve;
+  });
+  const reloadRelease = new Promise<void>((resolve) => {
+    releaseReload = resolve;
+  });
+  const { agentDir, cwd } = await setupFakePi();
+  await writeFile(
+    path.join(agentDir, "agents", "needs-skill.md"),
+    `---
+name: needs-skill
+description: Needs a skill
+skills: missing-skill
+---
+Prompt`,
+  );
+  const reloadSpy = spyOn(
+    DefaultResourceLoader.prototype,
+    "reload",
+  ).mockImplementation(async function delayedReload(
+    this: DefaultResourceLoader,
+  ) {
+    enteredReload();
+    await reloadRelease;
+    return originalReload.call(this);
+  });
+  const tool = getSubagentTool({
+    sendMessage: (msg) => sentMessages.push(msg),
+  });
+  process.env.PI_SUBAGENT_DEPTH = "1";
+  let result!: AgentToolResult<SubagentDetails>;
+  try {
+    const pending = runTool(
+      tool,
+      { agent: "needs-skill", task: "nested setup abort" },
+      makeBareCtx(cwd),
+      controller.signal,
+    );
+    await reloadEntered;
+    controller.abort("host stopped");
+    releaseReload();
+    result = await pending;
+  } finally {
+    reloadSpy.mockRestore();
+  }
+  expect((result.content[0] as TextContent).text).toBe("Canceled");
+  const requestId = requestIdOf(sentMessages);
+  expect(getProgressState(requestId)?.status).toBe("cancelled");
+  expect(queryInstanceUsage(requestId)?.instance.status).toBe("cancelled");
+  const directDetails = result.details as SubagentDetails;
+  expect(directDetails.results).toHaveLength(1);
+  expect(directDetails.results[0]?.verdict).toBeUndefined();
+  expect(listRunJobs()).toHaveLength(0);
+  const resultMessages = sentMessages.filter(
+    (msg) => msg.customType === "subagent-result",
+  );
+  expect(resultMessages).toHaveLength(1);
+  expect(resultMessages[0]?.content).toBe("Canceled");
+  const messageDetails = resultMessages[0]?.details as
+    | SubagentDetails
+    | undefined;
+  expect(messageDetails?.results[0]?.verdict).toBeUndefined();
 });
 
 test("positive-depth subagent tool cancels on host abort with debug termination", async () => {
@@ -1129,7 +1200,7 @@ ${emitMessageEnd({
       name: "complete",
       arguments: {
         outcome: "Success",
-        status: "success",
+        status: "favorable",
       },
     },
   ],
@@ -1353,7 +1424,7 @@ ${emitMessageEnd({
       name: "complete",
       arguments: {
         outcome: "Success",
-        status: "success",
+        status: "favorable",
       },
     },
   ],

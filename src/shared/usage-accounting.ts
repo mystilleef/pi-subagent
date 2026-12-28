@@ -22,6 +22,7 @@ export function createEmptyStatusCounts(): StatusCounts {
   return {
     running: 0,
     success: 0,
+    unfavorable: 0,
     error: 0,
     cancelled: 0,
   };
@@ -61,6 +62,7 @@ export function addStatusCountsInto(
 ): void {
   target.running += source.running;
   target.success += source.success;
+  target.unfavorable += source.unfavorable;
   target.error += source.error;
   target.cancelled += source.cancelled;
 }

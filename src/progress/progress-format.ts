@@ -242,7 +242,8 @@ function collectLatestStartedAt(root: UsageInstanceNode): Map<string, number> {
 
 function groupTier(statuses: StatusCounts): 0 | 1 | 2 {
   if (statuses.running > 0) return 0;
-  if (statuses.error > 0 || statuses.cancelled > 0) return 1;
+  if (statuses.unfavorable > 0 || statuses.error > 0 || statuses.cancelled > 0)
+    return 1;
   return 2;
 }
 

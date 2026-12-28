@@ -216,6 +216,13 @@ describe("desktop-notification.ts", () => {
         expectedBody: "my-agent failed after 5.2s",
       },
       {
+        name: "unfavorable state produces '<agent> finished with an unfavorable result in <duration>'",
+        agent: "my-agent",
+        status: "unfavorable",
+        durationMs: 5200,
+        expectedBody: "my-agent finished with an unfavorable result in 5.2s",
+      },
+      {
         name: "running state produces finished message",
         agent: "my-agent",
         status: "running",
@@ -395,23 +402,26 @@ describe("desktop-notification.ts", () => {
       });
     });
 
-    test.each(["success", "error", "running", "cancelled"] as const)(
-      "copies %s status and agent into metadata",
-      (status) => {
-        const state = makeState({
-          agent: "metadata-agent",
-          status,
-          durationMs: 1000,
-        });
+    test.each([
+      "success",
+      "unfavorable",
+      "error",
+      "running",
+      "cancelled",
+    ] as const)("copies %s status and agent into metadata", (status) => {
+      const state = makeState({
+        agent: "metadata-agent",
+        status,
+        durationMs: 1000,
+      });
 
-        const request = buildNotificationRequest(state, () => 6000);
+      const request = buildNotificationRequest(state, () => 6000);
 
-        expect(request.metadata).toMatchObject({
-          agent: "metadata-agent",
-          status,
-        });
-      },
-    );
+      expect(request.metadata).toMatchObject({
+        agent: "metadata-agent",
+        status,
+      });
+    });
 
     test("derives duration from the clock when state omits durationMs", () => {
       const state = makeState({ startTime: 1000, durationMs: undefined });

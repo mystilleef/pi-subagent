@@ -933,7 +933,7 @@ ${emitMessageEnd({
       name: "complete",
       arguments: {
         outcome: "Success",
-        status: "success",
+        status: "favorable",
       },
     },
   ],
@@ -977,6 +977,7 @@ async function createReleaseGates(cwd: string): Promise<void> {
  */
 async function startGatedRootJobs(
   ctxOverrides?: Partial<ExtensionContext>,
+  piScript = GATED_PI_SCRIPT,
 ): Promise<{
   tool: ReturnType<typeof getSubagentTool>;
   cwd: string;
@@ -985,7 +986,7 @@ async function startGatedRootJobs(
   const sentMessages: SendMessageArg[] = [];
   const { tool, cwd } = await setupTest({
     sendMessage: (msg) => sentMessages.push(msg),
-    piScript: GATED_PI_SCRIPT,
+    piScript,
   });
   await createReleaseGates(cwd);
   for (const task of GATED_TASKS) {
@@ -1068,9 +1069,31 @@ describe("dispatchCompletionWebhook", () => {
     return calls;
   }
 
-  test.each(["success", "error"] as const)(
-    "posts one envelope for a root %s state",
-    (status) => {
+  test.each([
+    {
+      status: "success",
+      event: "subagent.completed",
+      urgency: "normal",
+      body: "finished in",
+      extra: { finalOutput: "done" },
+    },
+    {
+      status: "unfavorable",
+      event: "subagent.completed",
+      urgency: "normal",
+      body: "finished with an unfavorable result in",
+      extra: { finalOutput: "blocking gaps found" },
+    },
+    {
+      status: "error",
+      event: "subagent.failed",
+      urgency: "critical",
+      body: "failed after",
+      extra: { errorText: "child failed" },
+    },
+  ] as const)(
+    "posts one envelope for a root $status state",
+    ({ status, event, urgency, body, extra }) => {
       withEnv(
         {
           PI_SUBAGENT_WEBHOOK_URL: WEBHOOK_RECEIVER,
@@ -1078,16 +1101,17 @@ describe("dispatchCompletionWebhook", () => {
         },
         () => {
           const calls = dispatchAndRecord(
-            makeProgressState(
-              status === "error"
-                ? { status, errorText: "child failed" }
-                : { status, finalOutput: "done" },
-            ),
+            makeProgressState({ status, ...extra }),
           );
 
           expect(calls).toHaveLength(1);
           expect(calls[0]?.url).toBe(WEBHOOK_RECEIVER);
-          expect(webhookPayloadOf(calls[0])).toMatchObject({ status });
+          expect(webhookPayloadOf(calls[0])).toMatchObject({
+            event,
+            status,
+            urgency,
+            message: expect.stringContaining(body),
+          });
         },
       );
     },
@@ -1114,16 +1138,19 @@ describe("dispatchCompletionWebhook", () => {
     );
   });
 
-  test("skips nested completions", () => {
-    withEnv(
-      { PI_SUBAGENT_WEBHOOK_URL: WEBHOOK_RECEIVER, PI_SUBAGENT_DEPTH: "1" },
-      () => {
-        expect(
-          dispatchAndRecord(makeProgressState({ status: "success" })),
-        ).toHaveLength(0);
-      },
-    );
-  });
+  test.each(["success", "unfavorable"] as const)(
+    "skips nested %s completions",
+    (status) => {
+      withEnv(
+        { PI_SUBAGENT_WEBHOOK_URL: WEBHOOK_RECEIVER, PI_SUBAGENT_DEPTH: "1" },
+        () => {
+          expect(dispatchAndRecord(makeProgressState({ status }))).toHaveLength(
+            0,
+          );
+        },
+      );
+    },
+  );
 
   test("skips dispatch when no receiver resolves", () => {
     withEnv(
@@ -1542,6 +1569,200 @@ describe("lifecycle webhook dispatch", () => {
       }
     },
   );
+
+  const UNFAVORABLE_OUTCOME_SECRET = "SECRET_OUTCOME_SUMMARY";
+  const UNFAVORABLE_TEXT_SECRET = "SECRET_RESULT_TEXT";
+  const UNFAVORABLE_PI_SCRIPT = `#!/bin/sh
+release=""
+case "$*" in
+  *gated-first*) release="release-first" ;;
+  *gated-second*) release="release-second" ;;
+esac
+if [ -n "$release" ]; then read -r _ < "$release"; fi
+${emitMessageEnd({
+  role: "assistant",
+  content: [
+    { type: "text", text: UNFAVORABLE_TEXT_SECRET },
+    {
+      type: "toolCall",
+      id: "tc-complete",
+      name: "complete",
+      arguments: {
+        outcome: UNFAVORABLE_OUTCOME_SECRET,
+        status: "unfavorable",
+      },
+    },
+  ],
+  usage: {
+    input: 1,
+    output: 1,
+    cacheRead: 0,
+    cacheWrite: 0,
+    totalTokens: 2,
+    cost: { total: 0 },
+  },
+})}
+${emitAgentEnd()}
+exit 0
+`;
+
+  test.each([
+    { name: "per-job", perJob: "1" },
+    { name: "batch drain", perJob: undefined },
+  ])(
+    "unfavorable root $name alerts desktop and webhook at normal urgency without execution content",
+    async ({ perJob }) => {
+      const { fetch, calls } = recordWebhookCalls();
+      const {
+        spawnProcess,
+        calls: desktopCalls,
+        whenSpawned,
+      } = recordDesktopCalls();
+      await withEnv(
+        {
+          ...ROOT_ENV,
+          PI_SUBAGENT_NOTIFY_PER_JOB: perJob,
+          PI_SUBAGENT_DESKTOP_NOTIFICATIONS: "1",
+          PI_SUBAGENT_DEBUG_ENABLED: "1",
+        },
+        async () => {
+          setDefaultDeliveryDeps({
+            fetch,
+            platform: "linux",
+            commandExists: () => true,
+            spawnProcess,
+          });
+          const sentMessages: SendMessageArg[] = [];
+          const { tool, cwd } = await setupTest({
+            sendMessage: (msg) => sentMessages.push(msg),
+            piScript: UNFAVORABLE_PI_SCRIPT,
+          });
+
+          await runTool(
+            tool,
+            { agent: "hang", task: "review", debug: true },
+            makeLaunchCtx(cwd),
+          );
+          await waitForSentMessageCount(sentMessages, 2);
+          await whenSpawned(1, "unfavorable desktop alert");
+          expect(listRunJobs()).toHaveLength(0);
+
+          expect(desktopCalls).toHaveLength(1);
+          const desktopArgs = desktopCalls[0]?.args ?? [];
+          expect(desktopArgs).not.toContain("--urgency=critical");
+          const body = desktopBodyOf(desktopCalls[0]);
+          expect(body).toMatch(
+            /^hang finished with an unfavorable result in \d+(\.\d+)?s$/,
+          );
+          expect(body).not.toContain(UNFAVORABLE_OUTCOME_SECRET);
+          expect(body).not.toContain(UNFAVORABLE_TEXT_SECRET);
+
+          expect(calls).toHaveLength(1);
+          expect(calls[0]?.url).toBe(WEBHOOK_RECEIVER);
+          const payload = webhookPayloadOf(calls[0]);
+          expect(payload).toMatchObject({
+            event: "subagent.completed",
+            status: "unfavorable",
+            urgency: "normal",
+            agent: "hang",
+            message: body,
+          });
+          const serialized = JSON.stringify(payload);
+          expect(serialized).not.toContain(UNFAVORABLE_OUTCOME_SECRET);
+          expect(serialized).not.toContain(UNFAVORABLE_TEXT_SECRET);
+        },
+      );
+    },
+  );
+
+  test("unfavorable root finishing in batch mode while another root runs sends no alert until drain", async () => {
+    const { fetch, calls } = recordWebhookCalls();
+    const {
+      spawnProcess,
+      calls: desktopCalls,
+      whenSpawned,
+    } = recordDesktopCalls();
+    await withEnv(
+      {
+        ...ROOT_ENV,
+        PI_SUBAGENT_NOTIFY_PER_JOB: undefined,
+        PI_SUBAGENT_DESKTOP_NOTIFICATIONS: "1",
+      },
+      async () => {
+        setDefaultDeliveryDeps({
+          fetch,
+          platform: "linux",
+          commandExists: () => true,
+          spawnProcess,
+        });
+        const { cwd, sentMessages } = await startGatedRootJobs(
+          undefined,
+          UNFAVORABLE_PI_SCRIPT,
+        );
+
+        await releaseGatedTask(cwd, GATED_TASKS[0]);
+        await waitForSentMessageCount(sentMessages, 3);
+        expect(listRunJobs()).toHaveLength(1);
+        expect(calls).toHaveLength(0);
+        expect(desktopCalls).toEqual([]);
+
+        await releaseGatedTask(cwd, GATED_TASKS[1]);
+        await waitForSentMessageCount(sentMessages, 4);
+        await whenSpawned(1, "drain unfavorable desktop alert");
+        expect(listRunJobs()).toHaveLength(0);
+
+        expect(desktopCalls).toHaveLength(1);
+        expect(desktopCalls[0]?.args).not.toContain("--urgency=critical");
+        expect(desktopBodyOf(desktopCalls[0])).toMatch(
+          /^hang finished with an unfavorable result in /,
+        );
+        expect(calls).toHaveLength(1);
+        expect(webhookPayloadOf(calls[0])).toMatchObject({
+          event: "subagent.completed",
+          status: "unfavorable",
+          urgency: "normal",
+        });
+      },
+    );
+  });
+
+  test("unfavorable nested run sends no desktop alert or webhook", async () => {
+    const { fetch, calls } = recordWebhookCalls();
+    const { spawnProcess, calls: desktopCalls } = recordDesktopCalls();
+    await withEnv(
+      {
+        ...ROOT_ENV,
+        PI_SUBAGENT_DEPTH: "1",
+        PI_SUBAGENT_NOTIFY_PER_JOB: "1",
+        PI_SUBAGENT_DESKTOP_NOTIFICATIONS: "1",
+      },
+      async () => {
+        setDefaultDeliveryDeps({
+          fetch,
+          platform: "linux",
+          commandExists: () => true,
+          spawnProcess,
+        });
+        const sentMessages: SendMessageArg[] = [];
+        const { tool, cwd } = await setupTest({
+          sendMessage: (msg) => sentMessages.push(msg),
+          piScript: UNFAVORABLE_PI_SCRIPT,
+        });
+
+        await runTool(
+          tool,
+          { agent: "hang", task: "nested-unfavorable" },
+          makeLaunchCtx(cwd),
+        );
+        await waitForSentMessageCount(sentMessages, 2);
+        expect(getProgressState(requestIdOf(sentMessages))?.status).toBe(
+          "unfavorable",
+        );
+        expect(desktopCalls).toEqual([]);
+        expect(calls).toHaveLength(0);
+      },
+    );
+  });
 });
 
 test("prepareSubagentJob omits parent model when ctx.model is absent", async () => {
@@ -1791,14 +2012,18 @@ function makeProgressState(overrides: {
     overrides.task ?? "test task",
     overrides.instanceName ?? "adj-word",
   );
-  if (overrides.status === "success" || overrides.finalOutput !== undefined) {
-    finalizeProgressState(requestId, overrides.finalOutput ?? "task completed");
-  }
-  if (overrides.status === "error" || overrides.errorText !== undefined) {
+  const status = overrides.status;
+  if (status === "error") {
     failProgressState(requestId, overrides.errorText ?? "something failed");
-  }
-  if (overrides.status === "cancelled") {
+  } else if (status === "cancelled") {
     cancelProgressState(requestId, "cancelled");
+  } else if (status === "success" || status === "unfavorable") {
+    finalizeProgressState(
+      requestId,
+      overrides.finalOutput ?? "task completed",
+      undefined,
+      status,
+    );
   }
   if (overrides.durationMs !== undefined) {
     const state = getProgressState(requestId);
@@ -2166,7 +2391,7 @@ ${emitMessageEnd({
       name: "complete",
       arguments: {
         outcome: "Success",
-        status: "success",
+        status: "favorable",
       },
     },
   ],
@@ -2392,7 +2617,7 @@ ${emitMessageEnd({
       name: "complete",
       arguments: {
         outcome: "Success",
-        status: "success",
+        status: "favorable",
       },
     },
   ],
@@ -2456,7 +2681,7 @@ ${emitMessageEnd({
       name: "complete",
       arguments: {
         outcome: "Success",
-        status: "success",
+        status: "favorable",
       },
     },
   ],
@@ -2559,7 +2784,7 @@ ${emitMessageEnd({
       name: "complete",
       arguments: {
         outcome: "Success",
-        status: "success",
+        status: "favorable",
       },
     },
   ],

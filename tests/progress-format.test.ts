@@ -3023,4 +3023,39 @@ describe("formatUsageTreePieces structural projection", () => {
       { role: "metadata", text: "4s" },
     ]);
   });
+
+  test("marks unfavorable descendants with △ in trees and ranks them ahead of successes in tallies", () => {
+    const ok = node({
+      agent: "alpha",
+      instanceName: "ok-one",
+      id: "ok-1",
+      status: "success",
+      startedAt: 2_000,
+      durationMs: 100,
+    });
+    const unfav = node({
+      agent: "reviewer",
+      instanceName: "gap-one",
+      id: "unfav-1",
+      status: "unfavorable",
+      startedAt: 1_000,
+      durationMs: 200,
+    });
+    const root = node({
+      agent: "planner",
+      instanceName: "top",
+      id: "root-unfav-1",
+      status: "success",
+      startedAt: 500,
+      durationMs: 500,
+      children: [ok, unfav],
+    });
+
+    const lines = usageTreeLines(root, { now: 3_000 });
+    expect(lines.some((line) => line.includes("△ reviewer gap-one"))).toBe(
+      true,
+    );
+    const tally = formatDescendantTally(root, 120);
+    expect(tally).toBe("2 spawned · reviewer △1 · alpha ✓1 · run $0.0000");
+  });
 });

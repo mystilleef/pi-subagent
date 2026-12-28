@@ -18,6 +18,7 @@ import {
 const ACCOUNTING_STATUSES = new Set<string>([
   "running",
   "success",
+  "unfavorable",
   "error",
   "cancelled",
 ]);
@@ -177,11 +178,15 @@ function validateStatusCounts(input: unknown): ValidationResult<StatusCounts> {
   }
   const running = input["running"];
   const success = input["success"];
+  const unfavorable = Object.hasOwn(input, "unfavorable")
+    ? input["unfavorable"]
+    : 0;
   const error = input["error"];
   const cancelled = input["cancelled"];
   if (
     !isNonnegativeInteger(running) ||
     !isNonnegativeInteger(success) ||
+    !isNonnegativeInteger(unfavorable) ||
     !isNonnegativeInteger(error) ||
     !isNonnegativeInteger(cancelled)
   ) {
@@ -192,8 +197,18 @@ function validateStatusCounts(input: unknown): ValidationResult<StatusCounts> {
   }
   return {
     ok: true,
-    value: { running, success, error, cancelled },
+    value: { running, success, unfavorable, error, cancelled },
   };
+}
+
+function sumStatusCounts(statuses: StatusCounts): number {
+  return (
+    statuses.running +
+    statuses.success +
+    statuses.unfavorable +
+    statuses.error +
+    statuses.cancelled
+  );
 }
 
 function validateAgentRollup(
@@ -217,11 +232,7 @@ function validateAgentRollup(
   const statusesRes = validateStatusCounts(input["statuses"]);
   if (!statusesRes.ok) return statusesRes;
 
-  const statusSum =
-    statusesRes.value.running +
-    statusesRes.value.success +
-    statusesRes.value.error +
-    statusesRes.value.cancelled;
+  const statusSum = sumStatusCounts(statusesRes.value);
   if (statusSum !== instances) {
     return {
       ok: false,
@@ -293,11 +304,7 @@ function validateOmittedUsage(
     };
   }
 
-  const statusSum =
-    statusesRes.value.running +
-    statusesRes.value.success +
-    statusesRes.value.error +
-    statusesRes.value.cancelled;
+  const statusSum = sumStatusCounts(statusesRes.value);
   if (statusSum !== count) {
     return {
       ok: false,
@@ -347,6 +354,7 @@ function validateOmittedUsage(
     agentInstancesSum !== count ||
     agentStatusesSum.running !== statusesRes.value.running ||
     agentStatusesSum.success !== statusesRes.value.success ||
+    agentStatusesSum.unfavorable !== statusesRes.value.unfavorable ||
     agentStatusesSum.error !== statusesRes.value.error ||
     agentStatusesSum.cancelled !== statusesRes.value.cancelled ||
     agentUsageSum.input !== usageRes.value.input ||

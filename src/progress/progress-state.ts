@@ -14,10 +14,12 @@ import type { ToolActivity } from "../shared/types.js";
 
 export type ThemeBg = "toolPendingBg" | "toolSuccessBg" | "toolErrorBg";
 
-export type ProgressStatus = "running" | "success" | "error" | "cancelled";
+export type ProgressStatus =
+  "running" | "success" | "unfavorable" | "error" | "cancelled";
 
 export const STATUS_COLOR: Record<ProgressStatus, ThemeColor> = {
   success: "success",
+  unfavorable: "warning",
   error: "error",
   cancelled: "error",
   running: "accent",
@@ -25,6 +27,7 @@ export const STATUS_COLOR: Record<ProgressStatus, ThemeColor> = {
 
 export const STATUS_ICON: Record<ProgressStatus, string> = {
   success: "✓",
+  unfavorable: "△",
   error: "✗",
   cancelled: "⊘",
   running: "⟳",
@@ -33,6 +36,7 @@ export const STATUS_ICON: Record<ProgressStatus, string> = {
 /** Order status counts render in, from settled outcomes to live work. */
 export const STATUS_COUNT_ORDER = [
   "success",
+  "unfavorable",
   "error",
   "cancelled",
   "running",
@@ -40,6 +44,7 @@ export const STATUS_COUNT_ORDER = [
 
 export const STATUS_BG: Record<ProgressStatus, ThemeBg> = {
   success: "toolSuccessBg",
+  unfavorable: "toolPendingBg",
   error: "toolErrorBg",
   cancelled: "toolErrorBg",
   running: "toolPendingBg",
@@ -233,9 +238,10 @@ export function finalizeProgressState(
   requestId: string,
   finalOutput: string,
   outcome?: string,
+  status: "success" | "unfavorable" = "success",
 ): void {
   storeTerminalProgressState(requestId, {
-    status: "success",
+    status,
     finalOutput: makeProgressFinalOutput(finalOutput, outcome),
   });
 }

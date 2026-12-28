@@ -32,14 +32,19 @@ function completeCall(
 describe("getCompleteReport", () => {
   test.each([
     {
-      name: "returns trimmed outcome and status for valid success",
-      source: { outcome: "  shipped fix  ", status: "success" },
-      expected: { outcome: "shipped fix", status: "success" },
+      name: "returns trimmed outcome and status for valid favorable",
+      source: { outcome: "  shipped fix  ", status: "favorable" },
+      expected: { outcome: "shipped fix", status: "favorable" },
     },
     {
-      name: "returns trimmed outcome and status for valid failure",
-      source: { outcome: "missing spec", status: "failure" },
-      expected: { outcome: "missing spec", status: "failure" },
+      name: "returns trimmed outcome and status for valid unfavorable",
+      source: { outcome: "  gaps found  ", status: "unfavorable" },
+      expected: { outcome: "gaps found", status: "unfavorable" },
+    },
+    {
+      name: "returns trimmed outcome and status for valid failed",
+      source: { outcome: "missing spec", status: "failed" },
+      expected: { outcome: "missing spec", status: "failed" },
     },
   ])("$name", (row) => {
     expect(getCompleteReport(row.source)).toEqual(row.expected);
@@ -52,15 +57,17 @@ describe("getCompleteReport", () => {
     ["number", 42],
     ["boolean", true],
     ["array", []],
-    ["missing outcome", { status: "success" }],
+    ["missing outcome", { status: "favorable" }],
     ["missing status", { outcome: "Valid" }],
+    ["legacy success status", { outcome: "Valid", status: "success" }],
+    ["legacy failure status", { outcome: "Valid", status: "failure" }],
     ["unknown status", { outcome: "Valid", status: "partial" }],
-    ["uppercase status", { outcome: "Valid", status: "SUCCESS" }],
-    ["non-string outcome", { outcome: 123, status: "success" }],
-    ["null outcome", { outcome: null, status: "success" }],
-    ["empty outcome", { outcome: "", status: "success" }],
-    ["whitespace outcome", { outcome: "   ", status: "success" }],
-    ["multiline whitespace outcome", { outcome: "\t\r\n", status: "failure" }],
+    ["uppercase status", { outcome: "Valid", status: "FAVORABLE" }],
+    ["non-string outcome", { outcome: 123, status: "favorable" }],
+    ["null outcome", { outcome: null, status: "favorable" }],
+    ["empty outcome", { outcome: "", status: "favorable" }],
+    ["whitespace outcome", { outcome: "   ", status: "favorable" }],
+    ["multiline whitespace outcome", { outcome: "\t\r\n", status: "failed" }],
     ["non-string status", { outcome: "Valid", status: 1 }],
   ])("returns undefined for %s", (_name, source) => {
     expect(getCompleteReport(source)).toBeUndefined();
@@ -88,17 +95,17 @@ describe("getLatestOutcomeFromMessages", () => {
       assistant([
         completeCall("call-1", {
           outcome: "From arguments",
-          status: "success",
+          status: "favorable",
         }),
       ]),
       toolResult({
         toolCallId: "call-1",
-        details: { outcome: "From details", status: "failure" },
+        details: { outcome: "From details", status: "failed" },
       }),
     ];
     expect(getLatestOutcomeFromMessages(messages)).toEqual({
       outcome: "From arguments",
-      status: "success",
+      status: "favorable",
     });
   });
 
@@ -106,73 +113,79 @@ describe("getLatestOutcomeFromMessages", () => {
     const messages: Message[] = [
       toolResult({
         toolCallId: "call-1",
-        details: { outcome: "From details", status: "success" },
+        details: { outcome: "From details", status: "favorable" },
       }),
     ];
     expect(getLatestOutcomeFromMessages(messages)).toBeUndefined();
   });
 
-  test("returns failure status beside its reason", () => {
+  test("returns failed status beside its reason", () => {
     const messages: Message[] = [
       assistant([
         completeCall("call-1", {
           outcome: "  blocked on missing input  ",
-          status: "failure",
+          status: "failed",
         }),
       ]),
     ];
     expect(getLatestOutcomeFromMessages(messages)).toEqual({
       outcome: "blocked on missing input",
-      status: "failure",
+      status: "failed",
     });
   });
 
   test("uses the latest valid complete call across messages", () => {
     const messages: Message[] = [
       assistant([
-        completeCall("call-1", { outcome: "First outcome", status: "success" }),
+        completeCall("call-1", {
+          outcome: "First outcome",
+          status: "favorable",
+        }),
       ]),
       toolResult({
         toolCallId: "call-1",
-        details: { outcome: "First outcome", status: "success" },
+        details: { outcome: "First outcome", status: "favorable" },
       }),
       assistant([
         completeCall("call-2", {
           outcome: "Second outcome",
-          status: "failure",
+          status: "failed",
         }),
       ]),
       toolResult({
         toolCallId: "call-2",
-        details: { outcome: "Second outcome", status: "failure" },
+        details: { outcome: "Second outcome", status: "failed" },
       }),
     ];
     expect(getLatestOutcomeFromMessages(messages)).toEqual({
       outcome: "Second outcome",
-      status: "failure",
+      status: "failed",
     });
   });
 
   test("uses the latest valid complete call within one message", () => {
     const messages: Message[] = [
       assistant([
-        completeCall("call-1", { outcome: "First outcome", status: "success" }),
+        completeCall("call-1", {
+          outcome: "First outcome",
+          status: "favorable",
+        }),
         completeCall("call-2", {
           outcome: "Second outcome",
-          status: "failure",
+          status: "unfavorable",
         }),
       ]),
     ];
     expect(getLatestOutcomeFromMessages(messages)).toEqual({
       outcome: "Second outcome",
-      status: "failure",
+      status: "unfavorable",
     });
   });
 
   test("skips invalid status calls even after a valid call", () => {
     const messages: Message[] = [
       assistant([
-        completeCall("call-1", { outcome: "First valid", status: "success" }),
+        completeCall("call-1", { outcome: "First valid", status: "favorable" }),
         completeCall("call-2", { outcome: "Missing status" }),
       ]),
       assistant([
@@ -184,7 +197,7 @@ describe("getLatestOutcomeFromMessages", () => {
     ];
     expect(getLatestOutcomeFromMessages(messages)).toEqual({
       outcome: "First valid",
-      status: "success",
+      status: "favorable",
     });
   });
 
@@ -201,30 +214,30 @@ describe("getLatestOutcomeFromMessages", () => {
   test("falls back to earlier valid complete call when latest has whitespace outcome", () => {
     const messages: Message[] = [
       assistant([
-        completeCall("call-1", { outcome: "First valid", status: "success" }),
+        completeCall("call-1", { outcome: "First valid", status: "favorable" }),
       ]),
       assistant([
-        completeCall("call-2", { outcome: "   ", status: "success" }),
+        completeCall("call-2", { outcome: "   ", status: "favorable" }),
       ]),
     ];
     expect(getLatestOutcomeFromMessages(messages)).toEqual({
       outcome: "First valid",
-      status: "success",
+      status: "favorable",
     });
   });
 
   test("ignores complete tool calls without id", () => {
     const messages: Message[] = [
       assistant([
-        completeCall(undefined, { outcome: "Missing id", status: "success" }),
+        completeCall(undefined, { outcome: "Missing id", status: "favorable" }),
       ]),
       assistant([
-        completeCall("call-1", { outcome: "Valid id", status: "success" }),
+        completeCall("call-1", { outcome: "Valid id", status: "favorable" }),
       ]),
     ];
     expect(getLatestOutcomeFromMessages(messages)).toEqual({
       outcome: "Valid id",
-      status: "success",
+      status: "favorable",
     });
   });
 
@@ -235,20 +248,23 @@ describe("getLatestOutcomeFromMessages", () => {
           type: "toolCall",
           id: "call-1",
           name: "read",
-          arguments: { outcome: "Not complete", status: "success" },
+          arguments: { outcome: "Not complete", status: "favorable" },
         },
       ]),
       assistant([
-        completeCall("call-2", { outcome: "Real complete", status: "success" }),
+        completeCall("call-2", {
+          outcome: "Real complete",
+          status: "favorable",
+        }),
       ]),
       toolResult({
         toolCallId: "call-2",
-        details: { outcome: "Real complete", status: "success" },
+        details: { outcome: "Real complete", status: "favorable" },
       }),
     ];
     expect(getLatestOutcomeFromMessages(messages)).toEqual({
       outcome: "Real complete",
-      status: "success",
+      status: "favorable",
     });
   });
 
@@ -256,12 +272,15 @@ describe("getLatestOutcomeFromMessages", () => {
     const messages: Message[] = [
       msg({ role: "assistant", content: "plain text" }),
       assistant([
-        completeCall("call-1", { outcome: "Valid outcome", status: "success" }),
+        completeCall("call-1", {
+          outcome: "Valid outcome",
+          status: "favorable",
+        }),
       ]),
     ];
     expect(getLatestOutcomeFromMessages(messages)).toEqual({
       outcome: "Valid outcome",
-      status: "success",
+      status: "favorable",
     });
   });
 
@@ -282,7 +301,7 @@ describe("getLatestOutcomeFromMessages", () => {
       msg({
         role: "toolResult",
         id: "call-1",
-        details: { outcome: "Outcome via id", status: "success" },
+        details: { outcome: "Outcome via id", status: "favorable" },
       }),
     ];
     expect(getLatestOutcomeFromMessages(messages)).toBeUndefined();

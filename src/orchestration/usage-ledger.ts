@@ -25,6 +25,13 @@ import {
   validateUsageTree,
 } from "../shared/usage-validation.js";
 
+const TERMINAL_STATUSES = new Set<string>([
+  "success",
+  "unfavorable",
+  "error",
+  "cancelled",
+]);
+
 export type LedgerResult<T> =
   { ok: true; value: T } | { ok: false; error: string };
 
@@ -213,7 +220,7 @@ export function transitionInstanceStatus(
   if (!isNonEmptyString(id)) {
     return { ok: false, error: "Instance id must be a non-empty string." };
   }
-  if (status !== "success" && status !== "error" && status !== "cancelled") {
+  if (!TERMINAL_STATUSES.has(status)) {
     return { ok: false, error: `Invalid terminal status "${String(status)}".` };
   }
   const node = findNodeInRoots(id);

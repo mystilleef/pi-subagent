@@ -21,6 +21,7 @@ import {
   patchProgressState,
 } from "../src/progress/progress.js";
 import { getLatestBatchProgressSnapshot } from "../src/progress/progress-state.js";
+import { waitForNextTick } from "./fixtures.js";
 import {
   CAPTURE_ARGS_PI_SCRIPT,
   CAPTURE_PI_ARGS_SH,
@@ -713,7 +714,7 @@ ${emitMessageEnd({
       type: "toolCall",
       id: "tc-complete",
       name: "complete",
-      arguments: { outcome: "Looks good.", status: "success" },
+      arguments: { outcome: "Looks good.", status: "favorable" },
     },
   ],
   provider: "openai",
@@ -818,7 +819,7 @@ test("/run success marks state success with trimmed finalOutput and clears trans
   expect(state?.lastToolPreview).toBeUndefined();
 });
 
-test("/run whitespace-only output keeps no-output result while progress uses outcome", async () => {
+test("/run whitespace-only output sends (no result text) outcome while progress keeps its summary", async () => {
   const sentMessages: SendMessageArg[] = [];
   const { tool, cwd } = await setupTest({
     sendMessage: (msg) => sentMessages.push(msg),
@@ -831,7 +832,7 @@ ${emitMessageEnd({
       type: "toolCall",
       id: "tc-complete",
       name: "complete",
-      arguments: { outcome: "Success", status: "success" },
+      arguments: { outcome: "Success", status: "favorable" },
     },
   ],
   usage: { input: 1, output: 1, totalTokens: 2, cost: { total: 0 } },
@@ -848,7 +849,7 @@ exit 0
   await waitForSentMessageCount(sentMessages, 2);
   expect(sentMessages).toHaveLength(2);
   expect(sentMessages.at(-1)?.customType).toBe("subagent-result");
-  expect(sentMessages.at(-1)?.content).toBe("(no output)");
+  expect(sentMessages.at(-1)?.content).toBe("(no result text) Success");
   const requestId = requestIdOf(sentMessages);
   const state = getProgressState(requestId);
   expect(state?.status).toBe("success");
@@ -1009,7 +1010,7 @@ ${emitMessageEnd({
       name: "complete",
       arguments: {
         outcome: "Outcome: Updated src/index.ts from raw final output",
-        status: "success",
+        status: "favorable",
       },
     },
   ],
@@ -1589,7 +1590,7 @@ ${emitMessageEnd({
       type: "toolCall",
       id: "tc-complete",
       name: "complete",
-      arguments: { outcome: "noisy stack line", status: "success" },
+      arguments: { outcome: "noisy stack line", status: "favorable" },
     },
   ],
   usage: { input: 1, output: 1, totalTokens: 2, cost: { total: 0 } },
@@ -1737,7 +1738,13 @@ async function queueNotice(
   return notice;
 }
 
-type PiOutcome = "success" | "failure" | "missing" | "nonzero";
+type PiOutcome = "success" | "unfavorable" | "failure" | "missing" | "nonzero";
+
+const REPORTED_PI_OUTCOMES = {
+  success: { status: "favorable", text: "Success" },
+  unfavorable: { status: "unfavorable", text: "Review found blocking gaps" },
+  failure: { status: "failed", text: "missing required spec" },
+} as const;
 
 function piOutcomeScript(
   outcome: PiOutcome,
@@ -1755,9 +1762,7 @@ ${emitAgentEnd([])}
 exit 0
 `;
   }
-  const status = outcome === "success" ? "success" : "failure";
-  const outcomeText =
-    outcome === "success" ? "Success" : "missing required spec";
+  const { status, text: outcomeText } = REPORTED_PI_OUTCOMES[outcome];
   return `${capture}${emitMessageEnd(
     makeAssistantMessage("done", {
       content: [
@@ -1779,21 +1784,34 @@ exit 0
 function gatedScript(
   gateTokens: Record<string, string>,
   outcome: PiOutcome,
-  options: { captureArgs?: boolean } = {},
+  options: { captureArgs?: boolean; outcomes?: Record<string, PiOutcome> } = {},
 ): string {
   const body = piOutcomeScript(outcome, options);
   const entries = Object.entries(gateTokens);
-  if (entries.length === 0) return `#!/bin/sh\n${body}`;
-  const branches = entries
+  const outcomeEntries = Object.entries(options.outcomes ?? {});
+  if (entries.length === 0 && outcomeEntries.length === 0) {
+    return `#!/bin/sh\n${body}`;
+  }
+  const gateBranches = entries
     .map(([token, gate]) => `  *${token}*) gate=${shellQuote(gate)} ;;`)
     .join("\n");
+  const outcomeBranches = outcomeEntries
+    .map(
+      ([token, tokenOutcome]) =>
+        `  *${token}*)\n${piOutcomeScript(tokenOutcome, options)} ;;`,
+    )
+    .join("\n");
+  const outcomeDispatch =
+    outcomeEntries.length === 0
+      ? body
+      : `case "$*" in\n${outcomeBranches}\n  *)\n${body} ;;\nesac`;
   return `#!/bin/sh
 gate=""
 case "$*" in
-${branches}
+${gateBranches}
 esac
 if [ -n "$gate" ]; then read -r _ < "$gate"; fi
-${body}`;
+${outcomeDispatch}`;
 }
 
 function gatePath(cwd: string, name: string): string {
@@ -2474,16 +2492,29 @@ test.each([
     name: "non-zero exit",
     outcome: "nonzero" as const,
     queued: ["first-queued", "second-queued"],
+    reason: "errored",
+    terminalStatus: "error" as const,
   },
   {
     name: "reported failure",
     outcome: "failure" as const,
     queued: ["solo-queued"],
+    reason: "errored",
+    terminalStatus: "error" as const,
   },
   {
     name: "missing report",
     outcome: "missing" as const,
     queued: ["solo-queued"],
+    reason: "errored",
+    terminalStatus: "error" as const,
+  },
+  {
+    name: "unfavorable result",
+    outcome: "unfavorable" as const,
+    queued: ["first-queued", "second-queued"],
+    reason: "returned an unfavorable result",
+    terminalStatus: "unfavorable" as const,
   },
 ])("/run-after drops the queue on root $name", async (row) => {
   const sentMessages: SendMessageArg[] = [];
@@ -2507,7 +2538,7 @@ test.each([
   await releaseGate(cwd, "gate-root");
   const count = row.queued.length;
   const noun = count === 1 ? "task" : "tasks";
-  const expectedWarning = `Dropped ${count} queued ${noun} after hang errored: ${row.queued.join(", ")}.`;
+  const expectedWarning = `Dropped ${count} queued ${noun} after hang ${row.reason}: ${row.queued.join(", ")}.`;
   await waitFor(
     () => handle.notices.find((notice) => notice.message === expectedWarning),
     "drop warning",
@@ -2522,12 +2553,183 @@ test.each([
   await waitForSentMessageCount(sentMessages, 2);
   expect(sentMessages).toHaveLength(2);
   expect(getProgressState(progressRequestId(sentMessages[0]))?.status).toBe(
-    "error",
+    row.terminalStatus,
   );
   expect(listRunJobs()).toEqual([]);
   expect((await queueNotice(tool, cwd)).message).toBe(
     "No queued /run-after tasks.",
   );
+});
+
+test("/run-after drops the queue immediately on an unfavorable root while another root keeps running", async () => {
+  const sentMessages: SendMessageArg[] = [];
+  const { tool, cwd, agentDir } = await setupTest({
+    sendMessage: (msg) => sentMessages.push(msg),
+    piScript: gatedScript(
+      { "root-one": "gate-root-one", "root-two": "gate-root-two" },
+      "success",
+      { outcomes: { "root-one": "unfavorable" } },
+    ),
+  });
+  await writeUserAgent(agentDir, "first-queued");
+  await writeUserAgent(agentDir, "second-queued");
+  await createGate(cwd, "gate-root-one");
+  await createGate(cwd, "gate-root-two");
+  const handle = makeCommandCtxHandle({ cwd });
+  await requireCommand(tool, "run").handler("hang root-one", handle.ctx);
+  await runTool(tool, { agent: "hang", task: "root-two" }, makeBareCtx(cwd));
+  await waitForRunJobCount(2);
+  const rootOneRequestId = progressRequestId(sentMessages[0]);
+  const rootTwoRequestId = progressRequestId(sentMessages[1]);
+  await requireCommand(tool, "run-after").handler(
+    "first-queued task one",
+    handle.ctx,
+  );
+  await requireCommand(tool, "run-after").handler(
+    "second-queued task two",
+    handle.ctx,
+  );
+
+  await releaseGate(cwd, "gate-root-one");
+  const expectedWarning =
+    "Dropped 2 queued tasks after hang returned an unfavorable result: first-queued, second-queued.";
+  await waitFor(
+    () => handle.notices.find((notice) => notice.message === expectedWarning),
+    "unfavorable drop warning",
+  );
+  expect(getProgressState(rootOneRequestId)?.status).toBe("unfavorable");
+  expect(listRunJobs().map((job) => job.requestId)).toEqual([rootTwoRequestId]);
+  expect((await queueNotice(tool, cwd)).message).toBe(
+    "No queued /run-after tasks.",
+  );
+
+  await releaseGate(cwd, "gate-root-two");
+  await waitForSentMessageCount(sentMessages, 4);
+  await waitForRunJobsCleared();
+  await waitForNextTick();
+  expect(getProgressState(rootTwoRequestId)?.status).toBe("success");
+  expect(sentMessages).toHaveLength(4);
+  expect(
+    handle.notices.filter((notice) => notice.message.startsWith("Dropped")),
+  ).toEqual([{ message: expectedWarning, level: "warning" }]);
+});
+
+test("/run-after holds queued tasks after a favorable root then drops when the parallel root returns unfavorable", async () => {
+  const sentMessages: SendMessageArg[] = [];
+  const { tool, cwd, agentDir } = await setupTest({
+    sendMessage: (msg) => sentMessages.push(msg),
+    piScript: gatedScript(
+      { "root-one": "gate-root-one", "root-two": "gate-root-two" },
+      "success",
+      { outcomes: { "root-two": "unfavorable" } },
+    ),
+  });
+  await writeUserAgent(agentDir, "first-queued");
+  await writeUserAgent(agentDir, "second-queued");
+  await createGate(cwd, "gate-root-one");
+  await createGate(cwd, "gate-root-two");
+  const handle = makeCommandCtxHandle({ cwd });
+  await requireCommand(tool, "run").handler("hang root-one", handle.ctx);
+  await requireCommand(tool, "run").handler("hang root-two", handle.ctx);
+  await waitForRunJobCount(2);
+  const rootOneRequestId = progressRequestId(sentMessages[0]);
+  const rootTwoRequestId = progressRequestId(sentMessages[1]);
+  await requireCommand(tool, "run-after").handler(
+    "first-queued task one",
+    handle.ctx,
+  );
+  await requireCommand(tool, "run-after").handler(
+    "second-queued task two",
+    handle.ctx,
+  );
+
+  await releaseGate(cwd, "gate-root-one");
+  await waitForSentMessageCount(sentMessages, 3);
+  expect(getProgressState(rootOneRequestId)?.status).toBe("success");
+  expect(listRunJobs().map((job) => job.requestId)).toEqual([rootTwoRequestId]);
+  expect((await queueNotice(tool, cwd)).message).toBe(
+    "1. first-queued task one\n2. second-queued task two",
+  );
+  expect(
+    handle.notices.filter((notice) => notice.message.startsWith("Dropped")),
+  ).toEqual([]);
+
+  await releaseGate(cwd, "gate-root-two");
+  const expectedWarning =
+    "Dropped 2 queued tasks after hang returned an unfavorable result: first-queued, second-queued.";
+  await waitFor(
+    () => handle.notices.find((notice) => notice.message === expectedWarning),
+    "second-root unfavorable drop warning",
+  );
+  await waitForSentMessageCount(sentMessages, 4);
+  await waitForRunJobsCleared();
+  expect(getProgressState(rootTwoRequestId)?.status).toBe("unfavorable");
+  expect(sentMessages).toHaveLength(4);
+  expect((await queueNotice(tool, cwd)).message).toBe(
+    "No queued /run-after tasks.",
+  );
+});
+
+test("/run-after drops tasks behind a queued review returning unfavorable and launches a later idle task immediately", async () => {
+  const sentMessages: SendMessageArg[] = [];
+  const { tool, cwd, agentDir } = await setupTest({
+    sendMessage: (msg) => sentMessages.push(msg),
+    piScript: gatedScript({ "gate-root": "gate-root" }, "success", {
+      outcomes: { "review-task": "unfavorable" },
+    }),
+  });
+  await writeUserAgent(agentDir, "review");
+  await writeUserAgent(agentDir, "after-review");
+  await createGate(cwd, "gate-root");
+  const handle = makeCommandCtxHandle({ cwd });
+  await requireCommand(tool, "run").handler("hang gate-root", handle.ctx);
+  await waitForRunJobCount(1);
+  await requireCommand(tool, "run-after").handler(
+    "review review-task",
+    handle.ctx,
+  );
+  await requireCommand(tool, "run-after").handler(
+    "after-review follow-up",
+    handle.ctx,
+  );
+
+  await releaseGate(cwd, "gate-root");
+  const expectedWarning =
+    "Dropped 1 queued task after review returned an unfavorable result: after-review.";
+  await waitFor(
+    () => handle.notices.find((notice) => notice.message === expectedWarning),
+    "queued review unfavorable drop warning",
+  );
+  await waitForSentMessageCount(sentMessages, 4);
+  await waitForRunJobsCleared();
+  expect(getProgressState(progressRequestId(sentMessages[2]))?.status).toBe(
+    "unfavorable",
+  );
+  expect((await queueNotice(tool, cwd)).message).toBe(
+    "No queued /run-after tasks.",
+  );
+
+  await requireCommand(tool, "run-after").handler(
+    "hang idle-after-drop",
+    handle.ctx,
+  );
+  await waitForSentMessageCount(sentMessages, 6);
+  await waitForRunJobsCleared();
+  expect(getProgressState(progressRequestId(sentMessages[4]))?.status).toBe(
+    "success",
+  );
+  expect(
+    sentMessages.some(
+      (msg) =>
+        (msg.details as { agent?: string } | undefined)?.agent ===
+        "after-review",
+    ),
+  ).toBe(false);
+  expect(handle.notices).toEqual([
+    { message: "Queued review (position 1).", level: "info" },
+    { message: "Queued after-review (position 2).", level: "info" },
+    { message: expectedWarning, level: "warning" },
+  ]);
 });
 
 test("/run-after drops the queue when the active root is cancelled", async () => {

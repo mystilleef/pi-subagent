@@ -500,3 +500,70 @@ test("parent failure formatter follows shared contract", () => {
     ),
   ).toBe("(failed) child failed");
 });
+
+describe("blank result text fallback for verdicts", () => {
+  test.each(["favorable", "unfavorable"] as const)(
+    "formats blank %s result as (no result text) <outcome>",
+    (verdict) => {
+      expect(
+        formatSubagentResultForParent(
+          result({
+            verdict,
+            outcome: "  2 blocking gaps  ",
+            finalOutput: "  \n  ",
+          }),
+        ),
+      ).toBe("(no result text) 2 blocking gaps");
+    },
+  );
+
+  test("places (no result text) <outcome> after thinkingWarning", () => {
+    expect(
+      formatSubagentResultForParent(
+        result({
+          verdict: "unfavorable",
+          outcome: "missing docs",
+          finalOutput: "",
+          thinkingWarning: "clamped to high",
+        }),
+      ),
+    ).toBe("[thinking] clamped to high\n\n(no result text) missing docs");
+  });
+
+  test.each([
+    { name: "failed verdict", verdict: "failed" as const },
+    { name: "no verdict", verdict: undefined },
+  ])("does not add (no result text) for $name", ({ verdict }) => {
+    expect(
+      formatSubagentResultForParent(
+        result({
+          verdict,
+          outcome: "some reason",
+          finalOutput: "",
+        }),
+      ),
+    ).toBe("");
+    expect(
+      formatSubagentFailureForParent(
+        "child failed",
+        result({
+          verdict,
+          outcome: "some reason",
+          finalOutput: "",
+        }),
+      ),
+    ).toBe("(failed) child failed");
+  });
+
+  test("does not repeat outcome when result text is nonblank", () => {
+    expect(
+      formatSubagentResultForParent(
+        result({
+          verdict: "unfavorable",
+          outcome: "2 blocking gaps",
+          finalOutput: "Full review body.",
+        }),
+      ),
+    ).toBe("Full review body.");
+  });
+});

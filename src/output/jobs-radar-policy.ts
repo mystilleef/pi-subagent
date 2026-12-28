@@ -30,6 +30,8 @@ export interface BatchSummary {
   readonly focus: SubagentProgressState | undefined;
   /** Failed root that settled first. */
   readonly firstFailure: SubagentProgressState | undefined;
+  /** Unfavorable root that settled first. */
+  readonly firstUnfavorable: SubagentProgressState | undefined;
 }
 
 /**
@@ -45,6 +47,15 @@ export function isBatchVisible(
   return endedAt === undefined || (now >= endedAt && now - endedAt < LINGER_MS);
 }
 
+/** Earlier-settled root; strict comparison keeps the earlier launch on ties. */
+function earlierSettled(
+  current: SubagentProgressState | undefined,
+  candidate: SubagentProgressState,
+): SubagentProgressState {
+  if (!current) return candidate;
+  return getSettledAt(candidate) < getSettledAt(current) ? candidate : current;
+}
+
 /**
  * Summarizes root jobs, given in launch order, in one pass. Strict
  * comparisons keep the earlier launch on equal timestamps.
@@ -58,6 +69,7 @@ export function summarizeBatch(
   let runningAgents = 0;
   let focus: SubagentProgressState | undefined;
   let firstFailure: SubagentProgressState | undefined;
+  let firstUnfavorable: SubagentProgressState | undefined;
   for (const state of states) {
     counts[state.status] += 1;
     if (state.status === "running") {
@@ -65,14 +77,20 @@ export function summarizeBatch(
         highContextCount += 1;
       runningAgents += 1 + countRunningDescendants(state.requestId);
       if (!focus || state.startTime < focus.startTime) focus = state;
-    } else if (
-      state.status === "error" &&
-      (!firstFailure || getSettledAt(state) < getSettledAt(firstFailure))
-    ) {
-      firstFailure = state;
+    } else if (state.status === "error") {
+      firstFailure = earlierSettled(firstFailure, state);
+    } else if (state.status === "unfavorable") {
+      firstUnfavorable = earlierSettled(firstUnfavorable, state);
     }
   }
-  return { counts, highContextCount, runningAgents, focus, firstFailure };
+  return {
+    counts,
+    highContextCount,
+    runningAgents,
+    focus,
+    firstFailure,
+    firstUnfavorable,
+  };
 }
 
 /** Time since the root's last update, once it reaches the quiet threshold. */
@@ -94,7 +112,11 @@ export function computeBarSeverity(
 ): WidgetBarSeverity {
   const ended = batch.endedAt !== undefined;
   if (summary.counts.error > 0) return "error";
-  if (summary.highContextCount > 0 || (ended && batch.droppedCount > 0))
+  if (
+    summary.counts.unfavorable > 0 ||
+    summary.highContextCount > 0 ||
+    (ended && batch.droppedCount > 0)
+  )
     return "warning";
   if (!ended) return "running";
   return summary.counts.cancelled > 0 ? "cancelled" : "success";

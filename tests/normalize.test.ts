@@ -75,13 +75,23 @@ describe("normalization", () => {
     expect(normalizeTerminalSentence("__underline__")).toBe("underline");
   });
 
-  test("normalizeTerminalSentence strips status prefixes", () => {
-    expect(normalizeTerminalSentence("success: completed")).toBe("completed");
-    expect(normalizeTerminalSentence("failure: failed")).toBe("failed");
-    expect(normalizeTerminalSentence("status: done")).toBe("done");
-    expect(normalizeTerminalSentence("summary: brief")).toBe("brief");
-    expect(normalizeTerminalSentence("result: output")).toBe("output");
-  });
+  test.each([
+    ["success: completed", "completed"],
+    ["failure: failed", "failed"],
+    ["status: done", "done"],
+    ["summary: brief", "brief"],
+    ["result: output", "output"],
+    ["favorable: completed", "completed"],
+    ["unfavorable: gaps found", "gaps found"],
+    ["failed: blocked", "blocked"],
+    ["unfavorable: failed: blocked", "blocked"],
+    ["FAVORABLE: done", "done"],
+  ])(
+    "normalizeTerminalSentence strips status prefixes from %p",
+    (input, expected) => {
+      expect(normalizeTerminalSentence(input)).toBe(expected);
+    },
+  );
 
   test("normalizeTerminalSentence preserves the outcome: label while stripping error:", () => {
     expect(normalizeTerminalSentence("outcome: success")).toBe(

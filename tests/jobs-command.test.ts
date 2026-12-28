@@ -225,11 +225,51 @@ test("/jobs shows cancelled and error jobs", async () => {
   const output = notices[0] ?? "";
   expect(output).toContain("FAILED (1)");
   expect(output).toContain("CANCELLED (1)");
+  expect(output).not.toContain("UNFAVORABLE");
   expect(output).toContain("[error]");
   expect(output).toContain("[cancelled]");
   expect(output).toContain("something broke");
   expect(output).toContain("user aborted");
   expect(output).not.toContain("COMPLETED");
+});
+
+test("/jobs lists unfavorable runs in their own section", async () => {
+  const errRid = "runs-unfav-err";
+  createProgressState(errRid, "err-agent", "failed task", "err-inst");
+  failProgressState(errRid, "something broke");
+  const unfavRid = "runs-unfav-test";
+  createProgressState(unfavRid, "review-agent", "check gaps", "unfav-inst");
+  finalizeProgressState(
+    unfavRid,
+    "blocking gaps found",
+    undefined,
+    "unfavorable",
+  );
+  const okRid = "runs-unfav-ok";
+  createProgressState(okRid, "ok-agent", "passed task", "ok-inst");
+  finalizeProgressState(okRid, "all good");
+
+  const notices: string[] = [];
+  await jobsCommandHandler(
+    makeCommandContext((msg) => notices.push(msg)),
+    "",
+  );
+  expect(notices).toHaveLength(1);
+  const output = notices[0] ?? "";
+  expect(output).toContain("FAILED (1)");
+  expect(output).toContain("UNFAVORABLE (1)");
+  expect(output).toContain("SUCCEEDED (1)");
+  expect(output).toContain("[unfavorable]");
+  expect(output).toContain("blocking gaps found");
+  const failedIdx = output.indexOf("FAILED (1)");
+  const unfavIdx = output.indexOf("UNFAVORABLE (1)");
+  const okIdx = output.indexOf("SUCCEEDED (1)");
+  expect(failedIdx).toBeLessThan(unfavIdx);
+  expect(unfavIdx).toBeLessThan(okIdx);
+  const unfavSection = output.slice(unfavIdx, okIdx);
+  expect(unfavSection).toContain("review-agent");
+  expect(unfavSection).not.toContain("err-agent");
+  expect(unfavSection).not.toContain("ok-agent");
 });
 
 test("/jobs active job not in progress store is skipped", async () => {

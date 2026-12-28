@@ -278,20 +278,24 @@ function applyCompletionVerdict(
       result.errorMessage = TOOL_RESULT_FAILED_MESSAGE;
     }
   };
+  // Every path defaults to a failed verdict; only a reported favorable or
+  // unfavorable verdict overrides it.
+  result.verdict = "failed";
   // Rule 1: spawn errors and adjusted non-zero exits keep prior failure state
   // regardless of any completion report.
   if (result.exitCode !== 0) {
     applyToolErrorFallback();
     return;
   }
-  // Rule 2: a reported success wins despite intermediate tool errors, stale
-  // provider errors, or a stopReason of "error".
-  if (report?.status === "success") {
+  // Rule 2: a reported favorable or unfavorable verdict wins despite
+  // intermediate tool errors, stale provider errors, or a stopReason of "error".
+  if (report?.status === "favorable" || report?.status === "unfavorable") {
+    result.verdict = report.status;
     result.outcome = report.outcome;
     return;
   }
   // Rule 3: a reported failure supplies the failure message.
-  if (report?.status === "failure") {
+  if (report?.status === "failed") {
     result.errorMessage = formatAgentFailure(report.outcome);
     return;
   }

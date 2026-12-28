@@ -216,28 +216,56 @@ function idleForms({ theme, batch, summary }: RadarRowInput): string[] {
   ];
 }
 
-/** Batch outcome; a failure shortens its reason, then drops it. */
+/** Batch outcome; a failure or unfavorable verdict shortens its reason, then drops it. */
 function outcomeForms(theme: SubagentTheme, summary: BatchSummary): string[] {
-  const { counts, firstFailure } = summary;
-  if (!firstFailure) {
-    return counts.cancelled > 0
-      ? [style(theme, "widgetCancelled", "cancelled")]
-      : [style(theme, "metadata", "done")];
+  const { counts, firstFailure, firstUnfavorable } = summary;
+  if (firstFailure) {
+    return labeledOutcomeForms(
+      theme,
+      firstFailure,
+      "failed:",
+      "error",
+      firstFailure.errorText,
+    );
   }
-  const { agent, instanceName, ordinal, errorText } = firstFailure;
-  const identity = identityPieces(agent, instanceName, ordinal);
-  const failed = `${style(theme, "error", "failed:")} ${stylePieces(theme, identity)}`;
-  if (!errorText) return [failed];
+  if (firstUnfavorable) {
+    return labeledOutcomeForms(
+      theme,
+      firstUnfavorable,
+      "unfavorable:",
+      "warning",
+      firstUnfavorable.finalOutput,
+    );
+  }
+  return counts.cancelled > 0
+    ? [style(theme, "widgetCancelled", "cancelled")]
+    : [style(theme, "metadata", "done")];
+}
+
+function labeledOutcomeForms(
+  theme: SubagentTheme,
+  state: SubagentProgressState,
+  label: string,
+  role: "error" | "warning",
+  reason: string | undefined,
+): string[] {
+  const identity = identityPieces(
+    state.agent,
+    state.instanceName,
+    state.ordinal,
+  );
+  const heading = `${style(theme, role, label)} ${stylePieces(theme, identity)}`;
+  if (!reason) return [heading];
   const shortReason = clipDisplayPieces(
-    [{ role: "error", text: errorText }],
+    [{ role: "plain", text: reason }],
     SHORT_REASON_WIDTH,
   )
     .map((piece) => piece.text)
     .join("");
   return [
-    ...[errorText, shortReason].map(
-      (reason) => `${failed} ${style(theme, "error", `(${reason})`)}`,
+    ...[reason, shortReason].map(
+      (text) => `${heading} ${style(theme, role, `(${text})`)}`,
     ),
-    failed,
+    heading,
   ];
 }

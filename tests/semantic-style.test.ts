@@ -20,6 +20,7 @@ import { createDefaultFakeTheme } from "./fixtures.js";
 const STATUSES: readonly ProgressStatus[] = [
   "running",
   "success",
+  "unfavorable",
   "error",
   "cancelled",
 ];

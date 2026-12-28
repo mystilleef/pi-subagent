@@ -57,7 +57,7 @@ import type {
   SubagentToolResult,
   UsageInstanceNode,
 } from "../shared/types.js";
-import { errorMessageOf, hasSubagentFailed } from "../shared/utils.js";
+import { errorMessageOf, getResultTerminalStatus } from "../shared/utils.js";
 import {
   type JobUsageAccount,
   openJobUsageAccount,
@@ -245,7 +245,13 @@ function dispatchWebhookWith(
 ): void {
   if (!state) return;
   if (getSubagentDepth() !== 0) return;
-  if (state.status !== "success" && state.status !== "error") return;
+  if (
+    state.status !== "success" &&
+    state.status !== "unfavorable" &&
+    state.status !== "error"
+  ) {
+    return;
+  }
   const url = resolveWebhookUrl();
   if (url === undefined) return;
   deliverWebhookNotification(getRequest(state), undefined, url).catch(() => {});
@@ -253,8 +259,9 @@ function dispatchWebhookWith(
 
 /**
  * Dispatches the completion webhook for one job's terminal state, detached
- * from lifecycle completion: a root job ending in `success` or `error` posts
- * once when a receiver resolves, and every other case stays silent.
+ * from lifecycle completion: a root job ending in `success`, `unfavorable`, or
+ * `error` posts once when a receiver resolves, and every other case stays
+ * silent.
  */
 export function dispatchCompletionWebhook(
   state: ReturnType<typeof getProgressState>,
@@ -325,16 +332,22 @@ function finishLifecycleResult(
   lc: LifecycleContext,
   result: SingleResult,
 ): SubagentToolResult {
-  const failed = hasSubagentFailed(result);
-  const terminalStatus = failed ? failureStatus(lc) : "success";
+  const settledStatus = getResultTerminalStatus(result);
+  // An abort explains a failure, but never discards a report the child already
+  // settled.
+  const terminalStatus =
+    settledStatus === "error" ? failureStatus(lc) : settledStatus;
+  const cancelled = terminalStatus === "cancelled";
+  // Cancelled runs carry no verdict.
+  const { verdict: _verdict, ...unverdicted } = result;
   const details = withUsageTree(
-    lc.makeTerminalDetails([result]),
+    lc.makeTerminalDetails([cancelled ? unverdicted : result]),
     lc.usageAccount.finalize(terminalStatus, result.usage, result.durationMs),
   );
-  if (failed) {
+  if (terminalStatus === "error" || terminalStatus === "cancelled") {
     return finishLifecycleFailure(
       lc,
-      lc.mergedSignal.aborted ? "Aborted" : createSubagentError(result).message,
+      cancelled ? "Aborted" : createSubagentError(result).message,
       details,
     );
   }
@@ -345,6 +358,7 @@ function finishLifecycleResult(
     lc.requestId,
     getFeedbackSummaryText(toolResult),
     result.outcome,
+    terminalStatus,
   );
   sendSubagentResultMessage(lc, content, displayDetails);
   return toolResult;
