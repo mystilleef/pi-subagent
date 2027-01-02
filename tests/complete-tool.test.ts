@@ -5,6 +5,7 @@ import type {
   MessageEndEventResult,
   SessionBeforeCompactEvent,
   SessionBeforeCompactResult,
+  ToolCallEventResult,
   TurnEndEventResult,
 } from "@earendil-works/pi-coding-agent";
 import { Value } from "typebox/value";
@@ -184,14 +185,26 @@ test.each(["favorable", "unfavorable", "failed"] as const)(
 );
 
 type ContentPart = { type: string; [key: string]: unknown };
+type ToolCallFixture = ContentPart & {
+  type: "toolCall";
+  id: string;
+  name: string;
+  arguments: Record<string, unknown>;
+};
 
 const RESULT_TEXT: ContentPart = { type: "text", text: "The full result" };
 const STRAY_TEXT: ContentPart = { type: "text", text: "Calling complete now" };
-const COMPLETE_CALL: ContentPart = {
+const COMPLETE_CALL: ToolCallFixture = {
   type: "toolCall",
   id: "tc-1",
   name: "complete",
   arguments: { outcome: "Done", status: "favorable" },
+};
+const READ_CALL: ToolCallFixture = {
+  type: "toolCall",
+  id: "tc-read",
+  name: "read",
+  arguments: { path: "README.md" },
 };
 
 function assistantMessage(...content: ContentPart[]) {
@@ -228,6 +241,13 @@ function registerOnFakeHost() {
       }) as TurnEndEventResult | undefined,
     endMessage: (message: object) =>
       emit("message_end", { message }) as MessageEndEventResult | undefined,
+    callTool: (fixture: ToolCallFixture) =>
+      emit("tool_call", {
+        type: "tool_call",
+        toolName: fixture.name,
+        toolCallId: fixture.id,
+        input: fixture.arguments,
+      }) as ToolCallEventResult | undefined,
     beforeCompact: (
       reason: SessionBeforeCompactEvent["reason"],
       willRetry = reason === "overflow",
@@ -303,6 +323,19 @@ describe("complete reminder", () => {
       name: "the response holds only blank text",
       turn: { message: assistantMessage({ type: "text", text: " \n" }) },
     },
+    {
+      name: "the turn message holds user text",
+      turn: { message: { role: "user", content: [RESULT_TEXT] } },
+    },
+    {
+      name: "the response holds only thinking",
+      turn: {
+        message: assistantMessage({
+          type: "thinking",
+          thinking: "Planning the answer",
+        }),
+      },
+    },
   ])("skips the reminder when $name", ({ turn }) => {
     expect(registerOnFakeHost().endTurn(turn)).toBeUndefined();
   });
@@ -310,13 +343,38 @@ describe("complete reminder", () => {
   test.each([
     { name: "with complete", kept: [COMPLETE_CALL] },
     { name: "without complete", kept: [] },
-  ])("drops stray text from the reminder reply $name", ({ kept }) => {
+    {
+      name: "while keeping thinking",
+      kept: [{ type: "thinking", thinking: "Reporting" }, COMPLETE_CALL],
+    },
+    {
+      name: "while keeping usage and stop reason",
+      kept: [COMPLETE_CALL],
+      metadata: { stopReason: "toolUse", usage: { input: 5, output: 12 } },
+    },
+  ])("drops stray text from the reminder reply $name", ({ kept, metadata }) => {
     const host = registerOnFakeHost();
     host.endTurn();
 
-    const result = host.endMessage(assistantMessage(STRAY_TEXT, ...kept));
+    const result = host.endMessage({
+      ...assistantMessage(STRAY_TEXT, ...kept),
+      ...metadata,
+    });
 
-    expect(result?.message as unknown).toEqual(assistantMessage(...kept));
+    expect(result?.message as unknown).toEqual({
+      ...assistantMessage(...kept),
+      ...metadata,
+    });
+  });
+
+  test("drops stray text from a retried reminder reply when the first attempt errors", () => {
+    const host = registerOnFakeHost();
+    host.endTurn();
+    host.endTurn({ message: assistantMessage(), outcome: "error" });
+
+    const result = host.endMessage(assistantMessage(STRAY_TEXT, COMPLETE_CALL));
+
+    expect(result?.message as unknown).toEqual(assistantMessage(COMPLETE_CALL));
   });
 
   test("leaves messages unchanged outside the reminder reply", () => {
@@ -331,6 +389,135 @@ describe("complete reminder", () => {
     expect(host.endMessage(assistantMessage(COMPLETE_CALL))).toBeUndefined();
     host.endTurn({ toolResults: [{ role: "toolResult", toolName: "read" }] });
     expect(host.endMessage(response)).toBeUndefined();
+  });
+
+  test("sends the reminder when nonblank text accompanies a non-text part", () => {
+    const result = registerOnFakeHost().endTurn({
+      message: assistantMessage(
+        { type: "thinking", thinking: "Planning the answer" },
+        RESULT_TEXT,
+      ),
+    });
+
+    expect(result?.continue).toBe(true);
+  });
+});
+
+describe("empty complete guard", () => {
+  test.each([
+    {
+      name: "empty assistant content",
+      message: assistantMessage(),
+    },
+    {
+      name: "whitespace assistant text",
+      message: assistantMessage({ type: "text", text: " \n\t" }),
+    },
+    {
+      name: "assistant thinking",
+      message: assistantMessage({
+        type: "thinking",
+        thinking: "Planning the answer",
+      }),
+    },
+    {
+      name: "a tool result",
+      message: {
+        role: "toolResult",
+        toolCallId: "tc-read",
+        toolName: "read",
+        content: [{ type: "text", text: "file contents" }],
+        isError: false,
+      },
+    },
+    {
+      name: "user text",
+      message: {
+        role: "user",
+        content: [{ type: "text", text: "task text" }],
+      },
+    },
+  ])(
+    "blocks the first valid complete without result text after $name",
+    ({ message }) => {
+      const host = registerOnFakeHost();
+      host.endMessage(message);
+
+      const result = host.callTool(COMPLETE_CALL);
+
+      expect(result?.block).toBe(true);
+      expect(result?.terminate).toBeUndefined();
+      expect(result?.reason).toMatch(
+        /write the full result as assistant text/i,
+      );
+      expect(result?.reason).toMatch(/call `complete` again/i);
+    },
+  );
+
+  test("spends the block once and gives each child its own", () => {
+    const host = registerOnFakeHost();
+
+    expect(host.callTool(COMPLETE_CALL)?.block).toBe(true);
+    expect(host.callTool(COMPLETE_CALL)).toBeUndefined();
+    expect(registerOnFakeHost().callTool(COMPLETE_CALL)?.block).toBe(true);
+  });
+
+  test("other tools do not spend the block", () => {
+    const host = registerOnFakeHost();
+    host.endMessage(assistantMessage(READ_CALL));
+
+    expect(host.callTool(READ_CALL)).toBeUndefined();
+    expect(host.callTool(COMPLETE_CALL)?.block).toBe(true);
+  });
+
+  test.each([
+    {
+      name: "accompanies it",
+      message: assistantMessage(RESULT_TEXT, COMPLETE_CALL),
+    },
+    {
+      name: "came from an errored response",
+      message: { ...assistantMessage(RESULT_TEXT), stopReason: "error" },
+    },
+  ])("does not block complete when result text $name", ({ message }) => {
+    const host = registerOnFakeHost();
+    host.endMessage(message);
+
+    expect(host.callTool(COMPLETE_CALL)).toBeUndefined();
+  });
+
+  test("does not block complete after result text precedes intervening tools", () => {
+    const host = registerOnFakeHost();
+    host.endMessage(assistantMessage(RESULT_TEXT));
+    host.endMessage(assistantMessage(READ_CALL));
+    host.callTool(READ_CALL);
+    host.endTurn({
+      toolResults: [
+        { role: "toolResult", toolCallId: "tc-read", toolName: "read" },
+      ],
+    });
+    host.endMessage(assistantMessage(COMPLETE_CALL));
+
+    expect(host.callTool(COMPLETE_CALL)).toBeUndefined();
+  });
+
+  test("cancels threshold compaction only after a successful complete", () => {
+    const host = registerOnFakeHost();
+    host.endMessage(assistantMessage(COMPLETE_CALL));
+    expect(host.callTool(COMPLETE_CALL)?.block).toBe(true);
+    host.endTurn({
+      message: assistantMessage(COMPLETE_CALL),
+      toolResults: [completeResult(true)],
+    });
+    expect(host.beforeCompact("threshold")).toBeUndefined();
+
+    host.endMessage(assistantMessage(RESULT_TEXT, COMPLETE_CALL));
+    expect(host.callTool(COMPLETE_CALL)).toBeUndefined();
+    host.endTurn({
+      message: assistantMessage(RESULT_TEXT, COMPLETE_CALL),
+      toolResults: [completeResult(false)],
+    });
+    expect(host.beforeCompact("threshold")).toEqual({ cancel: true });
   });
 });
 

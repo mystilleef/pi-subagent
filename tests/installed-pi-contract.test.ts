@@ -322,6 +322,90 @@ describe("installed pi CLI contract", () => {
     });
   }, 20_000);
 
+  test("blocks one complete call without result text and accepts a retry with text", async () => {
+    const { result, requests } = await runScriptedScenario([
+      () =>
+        completeResponse({
+          outcome: "blocked outcome",
+          usage: { prompt: 10, completion: 5 },
+        }),
+      () =>
+        completeResponse({
+          text: "written answer",
+          outcome: "second outcome",
+          usage: { prompt: 20, completion: 6 },
+        }),
+    ]);
+    expect(requests).toHaveLength(2);
+    expect(result.exitCode).toBe(0);
+    expect(result.finalOutput).toBe("written answer");
+    expect(result.outcome).toBe("second outcome");
+    expect(result.errorMessage).toBeUndefined();
+    expect(hasSubagentFailed(result)).toBe(false);
+    expect(result.usage).toMatchObject({
+      input: 30,
+      output: 11,
+      turns: 2,
+      contextTokens: 26,
+    });
+  }, 20_000);
+
+  test("collects complete after a blocked call and text-only reply", async () => {
+    const { result, requests } = await runScriptedScenario([
+      () =>
+        completeResponse({
+          outcome: "blocked outcome",
+          usage: { prompt: 10, completion: 5 },
+        }),
+      () => textResponse("the written answer", { prompt: 20, completion: 4 }),
+      () =>
+        completeResponse({
+          text: "Calling complete now",
+          outcome: "second outcome",
+          usage: { prompt: 30, completion: 6 },
+        }),
+    ]);
+    expect(requests).toHaveLength(3);
+    expect(result.exitCode).toBe(0);
+    expect(result.finalOutput).toBe("the written answer");
+    expect(result.outcome).toBe("second outcome");
+    expect(result.errorMessage).toBeUndefined();
+    expect(hasSubagentFailed(result)).toBe(false);
+  }, 20_000);
+
+  test("does not spend the block on an invalid complete call", async () => {
+    const { result, requests } = await runScriptedScenario([
+      () =>
+        toolCallsResponse({
+          calls: [
+            {
+              id: "call_invalid",
+              name: "complete",
+              args: { outcome: "", status: "favorable" },
+            },
+          ],
+          usage: { prompt: 10, completion: 5 },
+        }),
+      () =>
+        completeResponse({
+          outcome: "blocked outcome",
+          usage: { prompt: 20, completion: 5 },
+        }),
+      () =>
+        completeResponse({
+          text: "written answer",
+          outcome: "second outcome",
+          usage: { prompt: 30, completion: 6 },
+        }),
+    ]);
+    expect(requests).toHaveLength(3);
+    expect(result.exitCode).toBe(0);
+    expect(result.finalOutput).toBe("written answer");
+    expect(result.outcome).toBe("second outcome");
+    expect(result.errorMessage).toBeUndefined();
+    expect(hasSubagentFailed(result)).toBe(false);
+  }, 20_000);
+
   test("recovers from a temporary provider failure with prior text and usage", async () => {
     const { result, requests } = await runScriptedScenario([
       () => textResponse("prior retry text", { prompt: 100, completion: 10 }),

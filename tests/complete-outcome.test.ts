@@ -226,6 +226,34 @@ describe("getLatestOutcomeFromMessages", () => {
     });
   });
 
+  test("keeps a blocked call's report when a later invalid call follows", () => {
+    const messages: Message[] = [
+      assistant([
+        completeCall("call-1", {
+          outcome: "Blocked outcome",
+          status: "favorable",
+        }),
+      ]),
+      toolResult({
+        toolCallId: "call-1",
+        toolName: "complete",
+        content: [
+          {
+            type: "text",
+            text: "Write the full result as assistant text, then call `complete` again.",
+          },
+        ],
+        details: {},
+        isError: true,
+      }),
+      assistant([completeCall("call-2", { outcome: "Missing status" })]),
+    ];
+    expect(getLatestOutcomeFromMessages(messages)).toEqual({
+      outcome: "Blocked outcome",
+      status: "favorable",
+    });
+  });
+
   test("ignores complete tool calls without id", () => {
     const messages: Message[] = [
       assistant([
