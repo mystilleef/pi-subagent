@@ -3,9 +3,11 @@
  * Handles assistant message extraction, error detection, and failure判定.
  */
 
-import type { Message } from "@earendil-works/pi-ai";
+import type { AssistantMessage, Message } from "@earendil-works/pi-ai";
 import type { AccountingStatus, SingleResult } from "./types.js";
-import { isPlainRecord } from "./usage-validation.js";
+import { isNonEmptyString, isPlainRecord } from "./value-guards.js";
+
+type AssistantContent = AssistantMessage["content"];
 
 /** Tool call fields a child message must carry; `arguments` stays unchecked. */
 interface ToolCallPart {
@@ -35,18 +37,23 @@ export function extractToolCallParts(
   });
 }
 
+function isNonblankTextPart(
+  part: AssistantContent[number],
+): part is Extract<AssistantContent[number], { type: "text" }> {
+  return part.type === "text" && isNonEmptyString(part.text);
+}
+
+export function hasNonblankText(content: AssistantContent): boolean {
+  return content.some(isNonblankTextPart);
+}
+
 export function findLastAssistantTextMessage(messages: Message[]): number {
   for (let i = messages.length - 1; i >= 0; i--) {
     const msg = messages[i];
     if (
       msg?.role === "assistant" &&
       Array.isArray(msg.content) &&
-      msg.content.some(
-        (c) =>
-          c.type === "text" &&
-          typeof c.text === "string" &&
-          c.text.trim().length > 0,
-      )
+      hasNonblankText(msg.content)
     ) {
       return i;
     }
@@ -55,12 +62,9 @@ export function findLastAssistantTextMessage(messages: Message[]): number {
 }
 
 export function extractFinalOutputFromMessages(messages: Message[]): string {
-  const lastAsstIdx = findLastAssistantTextMessage(messages);
-  if (lastAsstIdx < 0) return "";
-  const content = messages[lastAsstIdx]?.content;
-  if (!Array.isArray(content)) return "";
-  const lastText = content.findLast((p) => p.type === "text");
-  return lastText?.type === "text" ? (lastText.text ?? "") : "";
+  const message = messages[findLastAssistantTextMessage(messages)];
+  if (message?.role !== "assistant") return "";
+  return message.content.findLast(isNonblankTextPart)?.text ?? "";
 }
 
 export function detectMessageError(messages: Message[]): boolean {

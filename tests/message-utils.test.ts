@@ -401,18 +401,23 @@ describe("extractFinalOutputFromMessages", () => {
     },
   );
 
-  test("returns empty string when last text part has null text but earlier part has valid text", () => {
-    const msgs: Message[] = [
-      assistantMessage([
-        { type: "text", text: "valid" },
-        {
-          type: "text",
-          text: null,
-        } as unknown as { type: string; text: string },
-      ]),
-    ];
-    expect(extractFinalOutputFromMessages(msgs)).toBe("");
-  });
+  test.each([
+    { label: "whitespace", part: { type: "text", text: " \n\t " } },
+    { label: "empty", part: { type: "text", text: "" } },
+    ...INVALID_TEXT_PARTS,
+  ])(
+    "returns the last nonblank text part when a later part's text is $label",
+    ({ part }) => {
+      const msgs: Message[] = [
+        assistantMessage([
+          { type: "text", text: "earlier" },
+          { type: "text", text: "result" },
+          part,
+        ]),
+      ];
+      expect(extractFinalOutputFromMessages(msgs)).toBe("result");
+    },
+  );
 
   // ── Whitespace-only / empty text ──────────────────────────────
 
@@ -429,18 +434,6 @@ describe("extractFinalOutputFromMessages", () => {
       ]),
     ];
     expect(extractFinalOutputFromMessages(msgs)).toBe("");
-  });
-
-  test("returns whitespace text as-is when message has one valid text part and the last text part is whitespace", () => {
-    const msgs: Message[] = [
-      assistantMessage([
-        { type: "text", text: "valid" },
-        { type: "text", text: "   " },
-      ]),
-    ];
-    // The some() check matches the message because of "valid".
-    // findLast finds the last text part ("   "), which is returned as-is.
-    expect(extractFinalOutputFromMessages(msgs)).toBe("   ");
   });
 
   // ── Non-array / missing content ───────────────────────────────
