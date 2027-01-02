@@ -13,6 +13,13 @@ import {
   createEmptyAdditiveUsage,
   createEmptyStatusCounts,
 } from "./usage-accounting.js";
+import {
+  isFiniteNonnegative,
+  isNonEmptyString,
+  isNonnegativeInteger,
+  isPlainRecord,
+  isSafePositiveInteger,
+} from "./value-guards.js";
 
 // Doubles as the allowed key set of StatusCounts records.
 const ACCOUNTING_STATUSES = new Set<string>([
@@ -69,16 +76,6 @@ export interface ValidateUsageTreeOptions {
   requireTerminal?: boolean | undefined;
 }
 
-export function isPlainRecord(
-  value: unknown,
-): value is Record<string, unknown> {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    return false;
-  }
-  const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
-}
-
 export function hasOnlyAllowedKeys(
   record: Record<string, unknown>,
   allowed: ReadonlySet<string>,
@@ -87,32 +84,6 @@ export function hasOnlyAllowedKeys(
     if (!allowed.has(key)) return false;
   }
   return true;
-}
-
-export function isNonEmptyString(value: unknown): value is string {
-  return typeof value === "string" && value.trim().length > 0;
-}
-
-export function isFiniteNonnegative(value: unknown): value is number {
-  return typeof value === "number" && Number.isFinite(value) && value >= 0;
-}
-
-function isNonnegativeInteger(value: unknown): value is number {
-  return typeof value === "number" && Number.isInteger(value) && value >= 0;
-}
-
-export function isSafePositiveInteger(value: unknown): value is number {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 1;
-}
-
-/**
- * Returns the first valid 1-based ordinal; callers list result fields before
- * snapshot roots, so legacy or malformed fields fall through.
- */
-export function firstValidOrdinal(
-  ...candidates: unknown[]
-): number | undefined {
-  return candidates.find(isSafePositiveInteger);
 }
 
 function approxEqual(a: number, b: number): boolean {
