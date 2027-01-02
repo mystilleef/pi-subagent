@@ -1,6 +1,4 @@
-import type { Message } from "@earendil-works/pi-ai";
 import { AGENT_FAILED_PREFIX } from "../child/complete-outcome.js";
-import type { TerminationMetadata } from "../child/termination.js";
 import {
   formatSubagentResultForParent,
   summarizeFeedbackUiFinalOutput,
@@ -8,7 +6,6 @@ import {
 import {
   NO_OUTPUT_TEXT,
   type SingleResult,
-  type StreamingProgress,
   type SubagentDetails,
   type SubagentToolResult,
   TOOL_RESULT_FAILED_MESSAGE,
@@ -21,16 +18,7 @@ import {
   patchProgressState,
   type SubagentProgressState,
 } from "./progress.js";
-import {
-  FLATTENED_TOOL_NAME,
-  renderToolActivity,
-  SENSITIVE_PATTERN,
-} from "./progress-format.js";
-
-export type DetailsOptions = {
-  includeMessages?: boolean;
-  recentMessages?: Message[];
-};
+import { FLATTENED_TOOL_NAME, renderToolActivity } from "./progress-format.js";
 
 export function createSubagentError(result: SingleResult): Error {
   const formatted = formatSubagentResultForParent(result);
@@ -51,127 +39,6 @@ export function createSubagentError(result: SingleResult): Error {
     result.finalOutput ||
     NO_OUTPUT_TEXT;
   return new Error(`Agent ${result.stopReason || "failed"}: ${msg}`);
-}
-
-const DEBUG_REDACTED_PLACEHOLDER = "[redacted]";
-const SENSITIVE_ASSIGNMENT_PATTERN =
-  /\b(?:secret|password|[A-Za-z0-9_-]*token)(?:\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi;
-const SENSITIVE_TERM_PATTERN = new RegExp(SENSITIVE_PATTERN.source, "gi");
-const TOKEN_COUNT_KEY_PATTERN = /tokens$/i;
-
-function redactSensitiveDebugString(text: string): string {
-  return text
-    .replace(SENSITIVE_ASSIGNMENT_PATTERN, DEBUG_REDACTED_PLACEHOLDER)
-    .replace(SENSITIVE_TERM_PATTERN, DEBUG_REDACTED_PLACEHOLDER);
-}
-
-function isSensitiveDebugKey(key: string): boolean {
-  const lowerKey = key.toLowerCase();
-  if (TOKEN_COUNT_KEY_PATTERN.test(lowerKey)) return false;
-  return (
-    lowerKey.includes("secret") ||
-    lowerKey.includes("password") ||
-    lowerKey.endsWith("token")
-  );
-}
-
-function redactSensitiveDebugValue(value: unknown): unknown {
-  if (typeof value === "string") return redactSensitiveDebugString(value);
-  if (Array.isArray(value)) return value.map(redactSensitiveDebugValue);
-  if (typeof value !== "object" || value === null) return value;
-  const redacted: Record<string, unknown> = {};
-  for (const [key, child] of Object.entries(value)) {
-    redacted[key] = isSensitiveDebugKey(key)
-      ? DEBUG_REDACTED_PLACEHOLDER
-      : redactSensitiveDebugValue(child);
-  }
-  return redacted;
-}
-
-function redactSensitiveDebugMessages(messages: unknown): unknown {
-  if (!Array.isArray(messages)) return messages;
-  return messages.map(redactSensitiveDebugValue);
-}
-
-function sanitizeProgressObject(
-  progress: SingleResult["progress"],
-): StreamingProgress | undefined {
-  if (!progress) return undefined;
-  const { activityText, activeToolActivity, lastToolPreview, toolCalls } =
-    progress;
-  return {
-    toolCalls: toolCalls.map((tc) => ({
-      id: tc.id,
-      preview: tc.preview,
-    })),
-    ...(activityText !== undefined && { activityText }),
-    ...(activeToolActivity !== undefined && { activeToolActivity }),
-    ...(lastToolPreview !== undefined && { lastToolPreview }),
-  };
-}
-
-function sanitizeTerminationObject(
-  termination: TerminationMetadata,
-): TerminationMetadata {
-  const { cancelReason, terminationSignal, fallbackCause, ...termBase } =
-    termination;
-  return {
-    ...termBase,
-    ...(cancelReason !== undefined && { cancelReason }),
-    ...(terminationSignal !== undefined && { terminationSignal }),
-    ...(fallbackCause !== undefined && { fallbackCause }),
-  };
-}
-
-export function sanitizeResultDetails(
-  result: SingleResult,
-  includeDebugMessages: boolean,
-  options: DetailsOptions | undefined,
-): SingleResult {
-  const includeMessages =
-    includeDebugMessages && (options?.includeMessages ?? true);
-  const { messages, termination, progress, stderr, usage, ...core } = result;
-  const { contextWindowTokens, ...usageBase } = usage;
-  const sanitized: SingleResult = {
-    ...core,
-    stderr: includeDebugMessages ? stderr : "",
-    usage: {
-      ...usageBase,
-      ...(contextWindowTokens !== undefined && { contextWindowTokens }),
-    },
-  };
-  const progressValue = sanitizeProgressObject(progress);
-  if (progressValue !== undefined) sanitized.progress = progressValue;
-  if (includeMessages) {
-    const shown = options?.recentMessages ?? messages;
-    sanitized.messages = shown && [...shown];
-    if (termination)
-      sanitized.termination = sanitizeTerminationObject(termination);
-  }
-  return sanitized;
-}
-
-export function sanitizeDetailsForDisplay(
-  details: SubagentDetails,
-  includeMessages = false,
-): SubagentDetails {
-  return {
-    ...details,
-    results: details.results.map((result) => {
-      const sanitized = sanitizeResultDetails(
-        result,
-        includeMessages,
-        undefined,
-      );
-      if (includeMessages && sanitized.messages) {
-        return {
-          ...sanitized,
-          messages: redactSensitiveDebugMessages(sanitized.messages),
-        };
-      }
-      return sanitized;
-    }),
-  } as SubagentDetails;
 }
 
 export function getLatestResult(

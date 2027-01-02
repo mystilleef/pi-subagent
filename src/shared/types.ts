@@ -48,6 +48,18 @@ export interface StreamingProgress {
   lastToolPreview?: string | undefined;
 }
 
+export interface ChildFailure {
+  agent: string;
+  exitCode: number;
+  turns: number;
+  cause: string;
+  instanceName?: string | undefined;
+  ordinal?: number | undefined;
+  stopReason?: string | undefined;
+  lastToolPreview?: string | undefined;
+  durationMs?: number | undefined;
+}
+
 export interface SingleResult {
   agent: string;
   instanceName?: string | undefined;
@@ -68,6 +80,7 @@ export interface SingleResult {
   thinkingWarning?: string | undefined;
   outcome?: string | undefined;
   verdict?: CompleteStatus | undefined;
+  childFailures?: ChildFailure[] | undefined;
 }
 
 export interface SubagentDetails {

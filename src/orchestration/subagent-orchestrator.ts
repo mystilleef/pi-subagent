@@ -31,6 +31,11 @@ import {
   formatSubagentResultForParent,
 } from "../output/summary.js";
 import {
+  type DetailsOptions,
+  sanitizeDetailsForDisplay,
+  sanitizeResultDetails,
+} from "../progress/details-sanitizer.js";
+import {
   cancelProgressState,
   createProgressState,
   failProgressState,
@@ -41,12 +46,9 @@ import {
 import type { ProgressStatus } from "../progress/progress-state.js";
 import {
   createSubagentError,
-  type DetailsOptions,
   getFeedbackSummaryText,
   getLatestResult,
   patchProgressFromDetails,
-  sanitizeDetailsForDisplay,
-  sanitizeResultDetails,
 } from "../progress/result-details.js";
 import { generateSubagentInstanceName } from "../shared/instance-name.js";
 import { getSubagentDepth } from "../shared/invocation.js";

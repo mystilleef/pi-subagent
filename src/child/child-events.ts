@@ -3,24 +3,35 @@ import type {
   SessionHeader,
 } from "@earendil-works/pi-coding-agent";
 import { makeToolPreview } from "../output/normalize.js";
-import { SUBAGENT_TOOL_NAME, type ToolActivity } from "../shared/types.js";
+import { extractChildFailuresFromNestedResult } from "../shared/child-failure.js";
 import {
-  firstValidOrdinal,
-  isPlainRecord,
-} from "../shared/usage-validation.js";
+  type ChildFailure,
+  SUBAGENT_TOOL_NAME,
+  type ToolActivity,
+} from "../shared/types.js";
+import { firstValidOrdinal, isPlainRecord } from "../shared/value-guards.js";
 
 // Raw snapshot only; receivers validate it at ingest.
 export function extractUsageTreeFromDetails(details: unknown): unknown {
   return isPlainRecord(details) ? details["usageTree"] : undefined;
 }
 
-export function extractUsageTreeFromToolResultMessage(
+function asSubagentToolResultMessage(
   message: unknown,
-): unknown {
+): Record<string, unknown> | undefined {
   if (!isPlainRecord(message)) return undefined;
   if (message["role"] !== "toolResult") return undefined;
   if (message["toolName"] !== SUBAGENT_TOOL_NAME) return undefined;
-  return extractUsageTreeFromDetails(message["details"]);
+  return message;
+}
+
+export function extractUsageTreeFromToolResultMessage(
+  message: unknown,
+): unknown {
+  const toolResult = asSubagentToolResultMessage(message);
+  return toolResult
+    ? extractUsageTreeFromDetails(toolResult["details"])
+    : undefined;
 }
 
 function tryFirstResult(details: unknown): Record<string, unknown> | null {
@@ -39,6 +50,21 @@ function extractNestedOrdinal(
   return firstValidOrdinal(
     nestedRecord?.["ordinal"],
     isPlainRecord(tree) ? tree["ordinal"] : undefined,
+  );
+}
+
+export function extractChildFailuresFromToolResultMessage(
+  message: unknown,
+): ChildFailure[] | undefined {
+  const toolResult = asSubagentToolResultMessage(message);
+  if (!toolResult) return undefined;
+  const details = toolResult["details"];
+  const firstResult = tryFirstResult(details);
+  if (!firstResult) return undefined;
+  return extractChildFailuresFromNestedResult(
+    firstResult,
+    toolResult["content"],
+    extractNestedOrdinal(firstResult, details),
   );
 }
 

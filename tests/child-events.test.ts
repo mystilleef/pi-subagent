@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  extractChildFailuresFromToolResultMessage,
   extractUsageTreeFromDetails,
   extractUsageTreeFromToolResultMessage,
   parseChildEventLine,
@@ -406,6 +407,76 @@ describe("usageTree extraction from child events", () => {
   test("extractUsageTreeFromToolResultMessage returns undefined for non-objects", () => {
     expect(extractUsageTreeFromToolResultMessage(null)).toBeUndefined();
   });
+
+  test.each([
+    [
+      "non-toolResult role",
+      {
+        role: "assistant",
+        toolName: "subagent",
+        content: [{ type: "text", text: "(failed) Agent failed: broken" }],
+        details: {
+          results: [
+            {
+              agent: "reviewer",
+              exitCode: 1,
+              verdict: "failed",
+              usage: { turns: 1 },
+            },
+          ],
+        },
+      },
+    ],
+    ["non-object", null],
+    ...[
+      {
+        label: "favorable first result with forwarded childFailures",
+        extra: { verdict: "favorable", exitCode: 0 },
+      },
+      {
+        label: "unfavorable first result with forwarded childFailures",
+        extra: { verdict: "unfavorable", exitCode: 0 },
+      },
+      {
+        label: "aborted first result with forwarded childFailures",
+        extra: { exitCode: 0, stopReason: "aborted" },
+      },
+    ].map(
+      ({ label, extra }) =>
+        [
+          label,
+          {
+            role: "toolResult",
+            toolName: "subagent",
+            content: [{ type: "text", text: "done" }],
+            details: {
+              results: [
+                {
+                  agent: "reviewer",
+                  usage: { turns: 1 },
+                  childFailures: [
+                    {
+                      agent: "explorer",
+                      exitCode: 1,
+                      turns: 1,
+                      cause: "Agent failed: broken",
+                    },
+                  ],
+                  ...extra,
+                },
+              ],
+            },
+          },
+        ] as const,
+    ),
+  ])(
+    "extractChildFailuresFromToolResultMessage returns undefined for %s",
+    (_label, message) => {
+      expect(
+        extractChildFailuresFromToolResultMessage(message),
+      ).toBeUndefined();
+    },
+  );
 });
 
 describe("ToolActivity ordinal extraction", () => {

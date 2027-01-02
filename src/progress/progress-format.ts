@@ -31,8 +31,7 @@ import {
   STATUS_ICON,
   type SubagentProgressState,
 } from "./progress-state.js";
-
-export const SENSITIVE_PATTERN = /secret|token|password/i;
+import { SENSITIVE_PATTERN } from "./redaction.js";
 
 export const REDACTED_PLACEHOLDER = "(running...)";
 

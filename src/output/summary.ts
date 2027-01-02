@@ -1,4 +1,7 @@
-import type { SingleResult } from "../shared/types.js";
+import { SEGMENT_SEPARATOR } from "../progress/display-pieces.js";
+import { FAILED_TOOL_RESULT_PREFIX } from "../shared/child-failure.js";
+import { plural } from "../shared/plural.js";
+import type { ChildFailure, SingleResult } from "../shared/types.js";
 import { normalizeTerminalSentence } from "./normalize.js";
 
 export const FEEDBACK_UI_SUMMARY_MAX_CHARS = 120;
@@ -47,8 +50,39 @@ export function formatSubagentFailureForParent(
 ): string {
   if (!result) return errorMessage;
   const formatted = formatSubagentResultForParent(result);
-  if (!formatted.trim()) return `(failed) ${errorMessage}`;
-  return `(failed) ${errorMessage}\n\n${formatted}`;
+  const prefix = `${FAILED_TOOL_RESULT_PREFIX} ${errorMessage}`;
+  const base = formatted.trim() ? `${prefix}\n\n${formatted}` : prefix;
+  const section = formatNestedFailures(result.childFailures);
+  return section ? `${base}\n\n${section}` : base;
+}
+
+function formatNestedFailures(
+  failures: readonly ChildFailure[] | undefined,
+): string | undefined {
+  if (!failures?.length) return undefined;
+  return `Nested failure:\n${failures.map(formatChildFailure).join("\n")}`;
+}
+
+function formatChildFailure(failure: ChildFailure): string {
+  const identity = [
+    failure.agent,
+    failure.ordinal !== undefined ? `#${failure.ordinal}` : undefined,
+    failure.instanceName,
+  ]
+    .filter((part): part is string => part !== undefined)
+    .join(" ");
+  const metadata = [
+    `exit ${failure.exitCode}`,
+    plural(failure.turns, "turn"),
+    failure.stopReason ? `stop reason ${failure.stopReason}` : undefined,
+    failure.lastToolPreview
+      ? `last tool ${failure.lastToolPreview}`
+      : undefined,
+    failure.durationMs !== undefined ? `${failure.durationMs}ms` : undefined,
+  ].filter((part): part is string => part !== undefined);
+  const bullet = `- ${identity} (${metadata.join(SEGMENT_SEPARATOR)})`;
+  const cause = failure.cause.trim();
+  return cause ? `${bullet}\n  cause: ${cause}` : bullet;
 }
 
 export function summarizeFeedbackUiFinalOutput(

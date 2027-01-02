@@ -1,6 +1,6 @@
 import type { Message } from "@earendil-works/pi-ai";
 import { makeToolPreview, renderToolActivity } from "../progress/progress.js";
-import { SENSITIVE_PATTERN } from "../progress/progress-format.js";
+import { SENSITIVE_PATTERN } from "../progress/redaction.js";
 import { extractToolCallParts } from "../shared/message-utils.js";
 import {
   type OnUpdateCallback,

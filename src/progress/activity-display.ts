@@ -22,8 +22,8 @@ import {
   FLATTENED_TOOL_NAME,
   identityPieces,
   REDACTED_PLACEHOLDER,
-  SENSITIVE_PATTERN,
 } from "./progress-format.js";
+import { SENSITIVE_PATTERN } from "./redaction.js";
 
 const HIDDEN_TEXT = "(hidden)";
 const THINKING_TEXT = "thinking";

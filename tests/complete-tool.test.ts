@@ -18,7 +18,7 @@ import { SUBAGENT_RESULT_CONTRACT } from "../src/child/prompt-contract.js";
 import {
   sanitizeDetailsForDisplay,
   sanitizeResultDetails,
-} from "../src/progress/result-details.js";
+} from "../src/progress/details-sanitizer.js";
 import {
   captureRunSingleAgentArgs,
   emitAgentEnd,

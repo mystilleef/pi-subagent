@@ -31,7 +31,11 @@ import {
   type QueueNotify,
   settleRunQueue,
 } from "../src/orchestration/run-queue.js";
-import type { SingleResult, SubagentDetails } from "../src/shared/types.js";
+import type {
+  ChildFailure,
+  SingleResult,
+  SubagentDetails,
+} from "../src/shared/types.js";
 import { restoreTestGlobals } from "./test-globals.js";
 
 export interface SummaryFixture {
@@ -546,6 +550,18 @@ export function makeSingleResult(
       contextTokens: 0,
       turns: 0,
     },
+    ...overrides,
+  };
+}
+
+export function makeChildFailure(
+  overrides: Partial<ChildFailure> = {},
+): ChildFailure {
+  return {
+    agent: "reviewer",
+    exitCode: 1,
+    turns: 2,
+    cause: "child failed",
     ...overrides,
   };
 }

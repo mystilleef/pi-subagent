@@ -6,19 +6,18 @@ import {
   formatSubagentResultForParent,
   summarizeFeedbackUiFinalOutput,
 } from "../src/output/summary.js";
+import { sanitizeResultDetails } from "../src/progress/details-sanitizer.js";
 import {
   clearProgressState,
   createProgressState,
   finalizeProgressState,
   getProgressState,
 } from "../src/progress/progress-state.js";
-import {
-  getFeedbackSummaryText,
-  sanitizeResultDetails,
-} from "../src/progress/result-details.js";
+import { getFeedbackSummaryText } from "../src/progress/result-details.js";
 import type { SingleResult } from "../src/shared/types.js";
 import {
   CANONICAL_SUMMARY_FIXTURES,
+  makeChildFailure,
   makeSingleResult,
   unconfirmedWarning,
 } from "./fixtures.js";
@@ -499,6 +498,225 @@ test("parent failure formatter follows shared contract", () => {
       makeSingleResult({ finalOutput: "  \n\n  " }),
     ),
   ).toBe("(failed) child failed");
+});
+
+describe("nested failure formatting", () => {
+  test("failure formatter appends ordered nested failure section after complete failure text", () => {
+    const warning = 'Thinking level "xhigh" is not supported';
+    const first = {
+      agent: "explorer",
+      instanceName: "brave-otter",
+      ordinal: 1,
+      exitCode: 1,
+      turns: 3,
+      stopReason: "error",
+      lastToolPreview: "read: docs/missing.md",
+      durationMs: 400,
+      cause: "Agent failed: missing doc",
+    };
+    const second = {
+      agent: "reviewer",
+      instanceName: "calm-heron",
+      ordinal: 3,
+      exitCode: 2,
+      turns: 1,
+      stopReason: "length",
+      lastToolPreview: "bash: bun test",
+      durationMs: 65_000,
+      cause: "Provider error: upstream timeout",
+    };
+    expect(
+      formatSubagentFailureForParent(
+        "Agent failed: missing doc",
+        result({
+          verdict: "failed",
+          finalOutput: "partial output",
+          thinkingWarning: warning,
+          childFailures: [first, second],
+        }),
+      ),
+    ).toBe(
+      [
+        "(failed) Agent failed: missing doc",
+        "",
+        `[thinking] ${warning}`,
+        "",
+        "partial output",
+        "",
+        "Nested failure:",
+        "- explorer #1 brave-otter (exit 1 · 3 turns · stop reason error · last tool read: docs/missing.md · 400ms)",
+        "  cause: Agent failed: missing doc",
+        "- reviewer #3 calm-heron (exit 2 · 1 turn · stop reason length · last tool bash: bun test · 65000ms)",
+        "  cause: Provider error: upstream timeout",
+      ].join("\n"),
+    );
+  });
+
+  test("failure formatter places nested failures after a blank-body reason without missing placeholders", () => {
+    expect(
+      formatSubagentFailureForParent(
+        "child failed",
+        result({
+          verdict: "failed",
+          finalOutput: "  \n\n  ",
+          childFailures: [
+            {
+              agent: "reviewer",
+              exitCode: 0,
+              turns: 0,
+              cause: "child failed",
+            },
+            {
+              agent: "explorer",
+              instanceName: "able-falcon",
+              exitCode: 1,
+              turns: 1,
+              stopReason: "error",
+              cause: "setup failed",
+            },
+            {
+              agent: "explorer",
+              ordinal: 2,
+              exitCode: 1,
+              turns: 1,
+              cause: "timeout",
+            },
+          ],
+        }),
+      ),
+    ).toBe(
+      [
+        "(failed) child failed",
+        "",
+        "Nested failure:",
+        "- reviewer (exit 0 · 0 turns)",
+        "  cause: child failed",
+        "- explorer able-falcon (exit 1 · 1 turn · stop reason error)",
+        "  cause: setup failed",
+        "- explorer #2 (exit 1 · 1 turn)",
+        "  cause: timeout",
+      ].join("\n"),
+    );
+  });
+
+  test("failure formatter includes 0ms duration and omits blank cause lines", () => {
+    expect(
+      formatSubagentFailureForParent(
+        "child failed",
+        result({
+          verdict: "failed",
+          finalOutput: "",
+          childFailures: [
+            {
+              agent: "reviewer",
+              exitCode: 0,
+              turns: 0,
+              durationMs: 0,
+              cause: "   \n  ",
+            },
+          ],
+        }),
+      ),
+    ).toBe(
+      [
+        "(failed) child failed",
+        "",
+        "Nested failure:",
+        "- reviewer (exit 0 · 0 turns · 0ms)",
+      ].join("\n"),
+    );
+  });
+
+  test("failure formatter trims surrounding whitespace from non-blank cause lines", () => {
+    expect(
+      formatSubagentFailureForParent(
+        "child failed",
+        result({
+          verdict: "failed",
+          finalOutput: "",
+          childFailures: [
+            {
+              agent: "reviewer",
+              exitCode: 1,
+              turns: 1,
+              cause: "  root cause  ",
+            },
+          ],
+        }),
+      ),
+    ).toBe(
+      [
+        "(failed) child failed",
+        "",
+        "Nested failure:",
+        "- reviewer (exit 1 · 1 turn)",
+        "  cause: root cause",
+      ].join("\n"),
+    );
+  });
+
+  test("failure formatter omits nested failure section for an empty leaf list", () => {
+    expect(
+      formatSubagentFailureForParent(
+        "child failed",
+        result({
+          verdict: "failed",
+          finalOutput: "partial output",
+          childFailures: [],
+        }),
+      ),
+    ).toBe("(failed) child failed\n\npartial output");
+  });
+
+  test.each(["favorable", "unfavorable"] as const)(
+    "failure formatter keeps (no result text) outcome for blank %s body",
+    (verdict) => {
+      expect(
+        formatSubagentFailureForParent(
+          "child failed",
+          result({
+            verdict,
+            outcome: "missing docs",
+            finalOutput: "  \n",
+          }),
+        ),
+      ).toBe("(failed) child failed\n\n(no result text) missing docs");
+    },
+  );
+
+  test("failure formatter never adds (no result text) for failures with leaves", () => {
+    expect(
+      formatSubagentFailureForParent(
+        "child failed",
+        result({
+          verdict: "failed",
+          outcome: "some reason",
+          finalOutput: "",
+          childFailures: [makeChildFailure()],
+        }),
+      ),
+    ).toBe(
+      [
+        "(failed) child failed",
+        "",
+        "Nested failure:",
+        "- reviewer (exit 1 · 2 turns)",
+        "  cause: child failed",
+      ].join("\n"),
+    );
+  });
+
+  test("parent success formatter omits nested failure section", () => {
+    expect(
+      formatSubagentResultForParent(
+        result({
+          verdict: "failed",
+          finalOutput: "partial output",
+          childFailures: [makeChildFailure()],
+        }),
+      ),
+    ).toBe("partial output");
+  });
 });
 
 describe("blank result text fallback for verdicts", () => {

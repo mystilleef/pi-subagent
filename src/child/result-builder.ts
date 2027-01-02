@@ -1,5 +1,6 @@
 import type { Message } from "@earendil-works/pi-ai";
 import type { AgentConfig } from "../agent/agents.js";
+import { mergeChildFailures } from "../shared/child-failure.js";
 import {
   type SingleResult,
   TOOL_RESULT_FAILED_MESSAGE,
@@ -8,6 +9,7 @@ import {
   extractFinalOutputFromMessages,
   truncateOutput,
 } from "../shared/utils.js";
+import { extractChildFailuresFromToolResultMessage } from "./child-events.js";
 import { resolveContextWindowTokens } from "./process-utils.js";
 
 export type RuntimeResult = SingleResult & { messages: Message[] };
@@ -62,21 +64,28 @@ export function addMessageToResult(result: RuntimeResult, msg: Message): void {
   result.finalOutput = truncateOutput(
     extractFinalOutputFromMessages(result.messages),
   );
-  if (msg.role === "toolResult" && msg.isError) {
-    result.errorMessage ||= TOOL_RESULT_FAILED_MESSAGE;
-  } else if (result.errorMessage === TOOL_RESULT_FAILED_MESSAGE) {
+  if (msg.role === "toolResult") {
+    const failures = extractChildFailuresFromToolResultMessage(msg);
+    if (failures) {
+      result.childFailures = mergeChildFailures(result.childFailures, failures);
+    }
+    if (msg.isError) {
+      result.errorMessage ||= TOOL_RESULT_FAILED_MESSAGE;
+      return;
+    }
+  }
+  if (result.errorMessage === TOOL_RESULT_FAILED_MESSAGE) {
     delete result.errorMessage;
   }
-  if (msg.role === "assistant") {
-    accumulateUsage(result, msg);
-    if (!result.model && msg.model) result.model = msg.model;
-    if (msg.stopReason) result.stopReason = msg.stopReason;
-    if (msg.errorMessage) {
-      result.errorMessage = msg.errorMessage;
-    } else if (msg.stopReason !== "error" && msg.stopReason !== "aborted") {
-      // A clean response means pi recovered from any earlier provider error.
-      delete result.errorMessage;
-    }
+  if (msg.role !== "assistant") return;
+  accumulateUsage(result, msg);
+  if (!result.model && msg.model) result.model = msg.model;
+  if (msg.stopReason) result.stopReason = msg.stopReason;
+  if (msg.errorMessage) {
+    result.errorMessage = msg.errorMessage;
+  } else if (msg.stopReason !== "error" && msg.stopReason !== "aborted") {
+    // A clean response means pi recovered from any earlier provider error.
+    delete result.errorMessage;
   }
 }
 

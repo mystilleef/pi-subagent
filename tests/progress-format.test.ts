@@ -22,8 +22,8 @@ import {
   identityPieces,
   REDACTED_PLACEHOLDER,
   renderToolActivity,
-  SENSITIVE_PATTERN,
 } from "../src/progress/progress-format.js";
+import { SENSITIVE_PATTERN } from "../src/progress/redaction.js";
 import type {
   AdditiveUsage,
   ToolActivity,
