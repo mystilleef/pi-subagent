@@ -6,6 +6,7 @@ import {
   summarizeFeedbackUiFinalOutput,
 } from "../output/summary.js";
 import {
+  NO_OUTPUT_TEXT,
   type SingleResult,
   type StreamingProgress,
   type SubagentDetails,
@@ -45,7 +46,7 @@ export function createSubagentError(result: SingleResult): Error {
     result.stderr ||
     errorMessage ||
     result.finalOutput ||
-    "(no output)";
+    NO_OUTPUT_TEXT;
   return new Error(`Agent ${result.stopReason || "failed"}: ${msg}`);
 }
 
@@ -222,7 +223,7 @@ export function getFeedbackSummaryText(result: SubagentToolResult): string {
   const rawFinalOutput = latestResult?.finalOutput ?? "";
   const outcome = latestResult?.outcome;
   if (!outcome?.trim() && !rawFinalOutput.trim()) {
-    return "(no output)";
+    return NO_OUTPUT_TEXT;
   }
   return summarizeFeedbackUiFinalOutput(rawFinalOutput, outcome);
 }

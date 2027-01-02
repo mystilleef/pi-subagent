@@ -18,10 +18,11 @@ import {
 } from "../progress/progress-format.js";
 import type { ProgressStatus } from "../progress/progress-state.js";
 import { plural } from "../shared/plural.js";
-import type {
-  SubagentDetails,
-  UsageInstanceNode,
-  UsageStats,
+import {
+  NO_OUTPUT_TEXT,
+  type SubagentDetails,
+  type UsageInstanceNode,
+  type UsageStats,
 } from "../shared/types.js";
 import { getResultTerminalStatus } from "../shared/utils.js";
 import { firstValidOrdinal } from "../shared/value-guards.js";
@@ -125,7 +126,7 @@ export function renderSubagentResult(
   if (!r) {
     const text = result.content[0];
     return new Text(
-      text?.type === "text" ? (text.text ?? "(no output)") : "(no output)",
+      text?.type === "text" ? (text.text ?? NO_OUTPUT_TEXT) : NO_OUTPUT_TEXT,
       0,
       0,
     );
@@ -348,7 +349,7 @@ function makeStatusCardBody(
 ): Box {
   const box = new Box(CARD_BODY_INDENT, 0);
   if (!body?.length)
-    box.addChild(new Text(style(theme, "boardText", "(no output)"), 0, 0));
+    box.addChild(new Text(style(theme, "boardText", NO_OUTPUT_TEXT), 0, 0));
   else if (typeof body === "string")
     box.addChild(
       new Markdown(body, 0, 0, makeMarkdownTheme(theme), {

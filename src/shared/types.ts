@@ -1,12 +1,21 @@
 import type { Message } from "@earendil-works/pi-ai";
 import type { AgentScope } from "../agent/agents.js";
-import type { CompleteStatus } from "../child/complete-extension.js";
 import type { TerminationMetadata } from "../child/termination.js";
 
 /** Registered delegation tool name; child events and activity match on it. */
 export const SUBAGENT_TOOL_NAME = "subagent";
 
 export const TOOL_RESULT_FAILED_MESSAGE = "Subagent tool result failed.";
+
+export const NO_OUTPUT_TEXT = "(no output)";
+
+export const COMPLETE_STATUSES = [
+  "favorable",
+  "unfavorable",
+  "failed",
+] as const;
+
+export type CompleteStatus = (typeof COMPLETE_STATUSES)[number];
 
 export interface UsageStats {
   input: number;

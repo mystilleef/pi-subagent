@@ -1,6 +1,7 @@
 import type { Message } from "@earendil-works/pi-ai";
 import { Value } from "typebox/value";
-import { type CompleteStatus, completeParams } from "./complete-extension.js";
+import type { CompleteStatus } from "../shared/types.js";
+import { completeParams } from "./complete-extension.js";
 
 export interface CompleteReport {
   outcome: string;

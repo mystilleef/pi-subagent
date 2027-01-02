@@ -50,12 +50,13 @@ import {
 } from "../progress/result-details.js";
 import { generateSubagentInstanceName } from "../shared/instance-name.js";
 import { getSubagentDepth } from "../shared/invocation.js";
-import type {
-  OnUpdateCallback,
-  SingleResult,
-  SubagentDetails,
-  SubagentToolResult,
-  UsageInstanceNode,
+import {
+  NO_OUTPUT_TEXT,
+  type OnUpdateCallback,
+  type SingleResult,
+  type SubagentDetails,
+  type SubagentToolResult,
+  type UsageInstanceNode,
 } from "../shared/types.js";
 import { errorMessageOf, getResultTerminalStatus } from "../shared/utils.js";
 import {
@@ -352,7 +353,7 @@ function finishLifecycleResult(
     );
   }
   const displayDetails = sanitizeDetailsForDisplay(details, lc.debug);
-  const content = formatSubagentResultForParent(result) || "(no output)";
+  const content = formatSubagentResultForParent(result) || NO_OUTPUT_TEXT;
   const toolResult = createCompletedToolResult(content, displayDetails);
   finalizeProgressState(
     lc.requestId,
