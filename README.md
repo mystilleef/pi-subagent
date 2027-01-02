@@ -140,8 +140,8 @@ unfavorable runs alongside the other statuses (shown even at zero).
 
 ### Verdicts: favorable, unfavorable, and failed
 
-Every subagent receives the `complete` tool and its instructions, and
-reports one `status` with a nonblank `outcome` summary:
+Every subagent receives the `complete` tool and its instructions, and reports
+one `status` with a non-blank `outcome` summary:
 
 - `favorable`: completed and met the task's criteria. For a task without
   a judgment, delivering the requested work qualifies.
@@ -154,20 +154,38 @@ reports one `status` with a nonblank `outcome` summary:
   access). Finding defects does not qualify. Pi shows
   `Agent failed: <reason>`.
 
-A run returns its reported `favorable` or `unfavorable` verdict only
-when the process exits cleanly. If the run never wrote nonblank assistant
-text, Pi substitutes `(no result text) <outcome>` as the content. A run
-fails when:
+A run returns its reported `favorable` or `unfavorable` verdict when the process
+exits cleanly. The last valid `complete` call supplies the report. A run fails
+when:
 
 - The agent reports `status: "failed"`.
-- The agent ends without a valid `complete` call. When the agent stops
-  after a text response, Pi first sends one reminder.
+- The agent ends without a valid `complete` call.
 - The process fails to start or exits with an error.
 
 Cancellation carries no verdict and stays separate from all three.
 Unfavorable and failed results appear distinctly in result cards,
 `/jobs`, `/stats`, the jobs widget, and alerts, and both drop the
 `/run-after` queue.
+
+**Missing result text:**
+
+- Calling `complete` before writing any text returns one error asking for the
+  full result. The run continues, and every later call passes.
+- Ending on text without calling `complete` prompts one reminder.
+- A `favorable` or `unfavorable` run still lacking text shows
+  `(no result text) <outcome>`.
+
+**Nested failures:**
+
+- A failed run lists up to three recent failures from its nested runs under
+  `Nested failure:`, oldest first.
+- Each entry names the deepest failed agent, its exit code, turns, and cause,
+  plus its last tool and duration when known.
+- A crash shows its `stderr` first, then any text the agent wrote.
+- Redaction runs first, then causes stop at 1,000 characters.
+- Favorable, unfavorable, and cancelled runs omit the section.
+- An entry can name a failure the run recovered from before failing for another
+  reason.
 
 ### Live jobs widget and inspector
 
@@ -379,14 +397,33 @@ executable automation.
 
 - Review project-local agents before running them.
 - Avoid delegating secrets unless the agent and tools need them.
-- Treat child-agent prompts, tool arguments, `stderr`, and debug
-  transcripts as potentially sensitive.
-- Enable debug details only for trusted investigations. `debug: true` or
-  `/run --debug` can expose child conversation transcripts, termination
-  internals, and `stderr` only when the host explicitly sets
-  `PI_SUBAGENT_DEBUG_ENABLED=1`.
+- Treat child-agent prompts, tool arguments, nested failure causes, `stderr`,
+  and debug transcripts as potentially sensitive.
+- Limit debug details to trusted investigations:
+  - Each run, nested runs included, needs its own `debug: true` or
+    `/run --debug` request, plus `PI_SUBAGENT_DEBUG_ENABLED=1` in the host
+    environment.
+  - Debug details expose redacted transcripts, redacted `stderr`, and
+    termination internals.
+  - A crashed run's own failure message shows raw `stderr` without debug.
 - Prefer trusted repositories for shared agent definitions.
 - Remember that child agents can call their configured tools.
+
+**Nested failure guidance:**
+
+- Failed runs pass redacted causes up to the root session without debug. Usage
+  trees and notifications never carry them.
+- Redaction matches `secret`, `token`, and `password`, plus complete `PEM`
+  private key blocks. Any other credential in crash text can reach the root
+  session.
+- These labeled values can leak in part:
+  - Unquoted values holding spaces, such as `token: Bearer <value>`.
+  - Quoted values spanning lines, when other text touches the closing quote.
+  - Objects or lists holding spaces.
+  - Values holding a comma or semicolon before text shaped like another field,
+    such as `password=a,b=c`.
+- Harmless text can disappear too, such as the word `token` in an error or the
+  command in `DB_PASSWORD=x&&./migrate`.
 
 **Webhook guidance:**
 
