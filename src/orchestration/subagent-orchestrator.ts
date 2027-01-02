@@ -103,6 +103,8 @@ export const SubagentParams = Type.Object({
 
 export type { SubagentToolResult };
 
+const DEFAULT_CANCEL_REASON = "Aborted";
+
 type DetailsBuilder = (
   results: SingleResult[],
   options?: DetailsOptions,
@@ -182,10 +184,9 @@ function settleRunQueueAfterRootRemoval(
 function cancelStartedJob(
   ctx: ExtensionContext,
   job: RunJob,
-  reason: string,
   usageAccount: JobUsageAccount,
 ): void {
-  cancelProgressState(job.requestId, reason);
+  cancelProgressState(job.requestId, job.cancelReason ?? DEFAULT_CANCEL_REASON);
   const removed = removeRunJob(job.requestId);
   usageAccount.finalize("cancelled");
   settleRunQueueAfterRootRemoval(ctx, job, removed, "cancelled");
@@ -329,6 +330,31 @@ function failureStatus(lc: LifecycleContext): "cancelled" | "error" {
   return lc.mergedSignal.aborted ? "cancelled" : "error";
 }
 
+function settleTerminalDetails(
+  lc: LifecycleContext,
+  status: ReturnType<typeof getResultTerminalStatus>,
+  result?: SingleResult,
+): SubagentDetails {
+  return withUsageTree(
+    lc.makeTerminalDetails(result ? [result] : []),
+    lc.usageAccount.finalize(status, result?.usage, result?.durationMs),
+  );
+}
+
+function finishCancelledResult(
+  lc: LifecycleContext,
+  result: SingleResult,
+  cancelReason: string,
+): SubagentToolResult {
+  // Cancelled runs carry no verdict.
+  const { verdict: _verdict, ...unverdicted } = result;
+  const details = settleTerminalDetails(lc, "cancelled", {
+    ...unverdicted,
+    stopReason: "aborted",
+  });
+  return finishLifecycleFailure(lc, cancelReason, details);
+}
+
 function finishLifecycleResult(
   lc: LifecycleContext,
   result: SingleResult,
@@ -338,17 +364,14 @@ function finishLifecycleResult(
   // settled.
   const terminalStatus =
     settledStatus === "error" ? failureStatus(lc) : settledStatus;
-  const cancelled = terminalStatus === "cancelled";
-  // Cancelled runs carry no verdict.
-  const { verdict: _verdict, ...unverdicted } = result;
-  const details = withUsageTree(
-    lc.makeTerminalDetails([cancelled ? unverdicted : result]),
-    lc.usageAccount.finalize(terminalStatus, result.usage, result.durationMs),
-  );
-  if (terminalStatus === "error" || terminalStatus === "cancelled") {
+  if (terminalStatus === "cancelled") {
+    return finishCancelledResult(lc, result, DEFAULT_CANCEL_REASON);
+  }
+  const details = settleTerminalDetails(lc, terminalStatus, result);
+  if (terminalStatus === "error") {
     return finishLifecycleFailure(
       lc,
-      cancelled ? "Aborted" : createSubagentError(result).message,
+      createSubagentError(result).message,
       details,
     );
   }
@@ -431,27 +454,16 @@ async function runSubagentLifecycle(
       },
     );
     if (outcome.kind === "aborted") {
-      const details = withUsageTree(
-        lc.makeTerminalDetails([outcome.result]),
-        lc.usageAccount.finalize(
-          "cancelled",
-          outcome.result.usage,
-          outcome.result.durationMs,
-        ),
-      );
       const cancelReason =
-        outcome.result.termination?.cancelReason ?? "Aborted";
-      return finishLifecycleFailure(lc, cancelReason, details);
+        outcome.result.termination?.cancelReason ?? DEFAULT_CANCEL_REASON;
+      return finishCancelledResult(lc, outcome.result, cancelReason);
     }
     return finishLifecycleResult(lc, outcome.result);
   } catch (error) {
     return finishLifecycleFailure(
       lc,
       errorMessageOf(error),
-      withUsageTree(
-        lc.makeTerminalDetails([]),
-        lc.usageAccount.finalize(failureStatus(lc)),
-      ),
+      settleTerminalDetails(lc, failureStatus(lc)),
     );
   } finally {
     clearInterval(timerTick);
@@ -784,7 +796,7 @@ async function prepareSubagentJob(
     });
     const requestProgressRender = createProgressRenderRequester(ctx, requestId);
     if (mergedSignal.aborted) {
-      cancelStartedJob(ctx, job, job.cancelReason ?? "Aborted", usageAccount);
+      cancelStartedJob(ctx, job, usageAccount);
       requestProgressRender();
       return { kind: "cancelled", makeDetails: makeSnapshotDetails };
     }
@@ -843,12 +855,7 @@ export async function startSubagentJob(
   }
   setImmediate(() => {
     if (lc.mergedSignal.aborted) {
-      cancelStartedJob(
-        lc.ctx,
-        lc.job,
-        lc.job.cancelReason ?? "Aborted",
-        lc.usageAccount,
-      );
+      cancelStartedJob(lc.ctx, lc.job, lc.usageAccount);
       requestProgressRender();
       return;
     }
