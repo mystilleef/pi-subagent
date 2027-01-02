@@ -167,7 +167,16 @@ describe("usage-accounting validation", () => {
   });
 
   test("rejects non-object and malformed primitive inputs", () => {
-    for (const bad of [null, undefined, "str", 42, [], new Date()]) {
+    const classInstance = Object.assign(new (class Node {})(), makeNode());
+    for (const bad of [
+      null,
+      undefined,
+      "str",
+      42,
+      [],
+      new Date(),
+      classInstance,
+    ]) {
       const result = validateUsageTree(bad);
       expect(result.ok).toBe(false);
     }
@@ -234,6 +243,7 @@ describe("usage-accounting validation", () => {
       makeNode({ usage: makeUsage({ input: -1 }) }),
       makeNode({ usage: makeUsage({ cost: Number.POSITIVE_INFINITY }) }),
       makeNode({ usage: makeUsage({ turns: 1.25 }) }),
+      makeNode({ usage: makeUsage({ turns: -1 }) }),
     ];
 
     for (const payload of invalidNodes) {

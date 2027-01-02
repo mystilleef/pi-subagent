@@ -819,11 +819,20 @@ test("/run success marks state success with trimmed finalOutput and clears trans
   expect(state?.lastToolPreview).toBeUndefined();
 });
 
-test("/run whitespace-only output sends (no result text) outcome while progress keeps its summary", async () => {
-  const sentMessages: SendMessageArg[] = [];
-  const { tool, cwd } = await setupTest({
-    sendMessage: (msg) => sentMessages.push(msg),
-    piScript: `#!/bin/sh
+test.each([
+  { name: "a status-only", outcome: "Success", summary: "completed task" },
+  {
+    name: "a multi-sentence",
+    outcome: "Tests pass. Docs remain stale.",
+    summary: "tests pass. docs remain stale",
+  },
+])(
+  "/run whitespace-only output sends (no result text) outcome while progress keeps its summary for $name outcome",
+  async ({ outcome, summary }) => {
+    const sentMessages: SendMessageArg[] = [];
+    const { tool, cwd } = await setupTest({
+      sendMessage: (msg) => sentMessages.push(msg),
+      piScript: `#!/bin/sh
 ${emitMessageEnd({
   role: "assistant",
   content: [
@@ -832,7 +841,7 @@ ${emitMessageEnd({
       type: "toolCall",
       id: "tc-complete",
       name: "complete",
-      arguments: { outcome: "Success", status: "favorable" },
+      arguments: { outcome, status: "favorable" },
     },
   ],
   usage: { input: 1, output: 1, totalTokens: 2, cost: { total: 0 } },
@@ -840,22 +849,23 @@ ${emitMessageEnd({
 ${emitAgentEnd()}
 exit 0
 `,
-  });
-  const runCommand = tool.registeredCommands.get("run");
-  await runCommand?.handler("hang test task", {
-    cwd,
-    ui: { notify: () => {} },
-  } as unknown as ExtensionCommandContext);
-  await waitForSentMessageCount(sentMessages, 2);
-  expect(sentMessages).toHaveLength(2);
-  expect(sentMessages.at(-1)?.customType).toBe("subagent-result");
-  expect(sentMessages.at(-1)?.content).toBe("(no result text) Success");
-  const requestId = requestIdOf(sentMessages);
-  const state = getProgressState(requestId);
-  expect(state?.status).toBe("success");
-  expect(state?.finalOutput).toBe("completed task");
-  expect(state?.lastToolPreview).toBeUndefined();
-});
+    });
+    const runCommand = tool.registeredCommands.get("run");
+    await runCommand?.handler("hang test task", {
+      cwd,
+      ui: { notify: () => {} },
+    } as unknown as ExtensionCommandContext);
+    await waitForSentMessageCount(sentMessages, 2);
+    expect(sentMessages).toHaveLength(2);
+    expect(sentMessages.at(-1)?.customType).toBe("subagent-result");
+    expect(sentMessages.at(-1)?.content).toBe(`(no result text) ${outcome}`);
+    const requestId = requestIdOf(sentMessages);
+    const state = getProgressState(requestId);
+    expect(state?.status).toBe("success");
+    expect(state?.finalOutput).toBe(summary);
+    expect(state?.lastToolPreview).toBeUndefined();
+  },
+);
 
 test("/run child failure marks state error with concise error text and clears transient fields", async () => {
   const notices: string[] = [];
@@ -1314,55 +1324,70 @@ wait $!
   expect(state?.errorText).toBe("host stopped");
 });
 
-test("/run abort during skill discovery records failed result as cancellation", async () => {
-  const controller = new AbortController();
-  const sentMessages: SendMessageArg[] = [];
-  const originalReload = DefaultResourceLoader.prototype.reload;
-  let releaseReload!: () => void;
-  let enteredReload!: () => void;
-  const reloadEntered = new Promise<void>((resolve) => {
-    enteredReload = resolve;
-  });
-  const reloadRelease = new Promise<void>((resolve) => {
-    releaseReload = resolve;
-  });
-  const { tool, cwd, agentDir } = await setupTest({
-    sendMessage: (msg) => sentMessages.push(msg),
-  });
-  await Bun.write(
-    path.join(agentDir, "agents", "badskill.md"),
-    `---
+test.each([
+  {
+    source: "host abort",
+    cancel: (controller: AbortController) => controller.abort("host stopped"),
+    expected: "Aborted",
+  },
+  {
+    source: "job cancellation",
+    cancel: (_controller: AbortController, requestId: string) =>
+      cancelRunJob(requestId, "user stopped"),
+    expected: "user stopped",
+  },
+])(
+  "/run $source during skill discovery records failed result as cancellation",
+  async ({ cancel, expected }) => {
+    const controller = new AbortController();
+    const sentMessages: SendMessageArg[] = [];
+    const originalReload = DefaultResourceLoader.prototype.reload;
+    let releaseReload!: () => void;
+    let enteredReload!: () => void;
+    const reloadEntered = new Promise<void>((resolve) => {
+      enteredReload = resolve;
+    });
+    const reloadRelease = new Promise<void>((resolve) => {
+      releaseReload = resolve;
+    });
+    const { tool, cwd, agentDir } = await setupTest({
+      sendMessage: (msg) => sentMessages.push(msg),
+    });
+    await Bun.write(
+      path.join(agentDir, "agents", "badskill.md"),
+      `---
 name: badskill
 description: Bad skill
 skills: missing-skill
 ---
 Prompt`,
-  );
-  DefaultResourceLoader.prototype.reload = async function delayedReload() {
-    enteredReload();
-    await reloadRelease;
-    return originalReload.call(this);
-  };
-  const runCommand = tool.registeredCommands.get("run");
-  try {
-    await runCommand?.handler("badskill task", {
-      cwd,
-      signal: controller.signal,
-      ui: { notify: () => {} },
-    } as unknown as ExtensionCommandContext);
-    await reloadEntered;
-    controller.abort("host stopped");
-    releaseReload();
-    await waitForRunJobsCleared();
-  } finally {
-    DefaultResourceLoader.prototype.reload = originalReload;
-  }
-  const requestId = requestIdOf(sentMessages);
-  const state = getProgressState(requestId);
-  expect(state?.status).toBe("cancelled");
-  expect(state?.errorText).toBe("Aborted");
-  expect(sentMessages).toHaveLength(1);
-});
+    );
+    DefaultResourceLoader.prototype.reload = async function delayedReload() {
+      enteredReload();
+      await reloadRelease;
+      return originalReload.call(this);
+    };
+    const runCommand = tool.registeredCommands.get("run");
+    try {
+      await runCommand?.handler("badskill task", {
+        cwd,
+        signal: controller.signal,
+        ui: { notify: () => {} },
+      } as unknown as ExtensionCommandContext);
+      await reloadEntered;
+      cancel(controller, requestIdOf(sentMessages));
+      releaseReload();
+      await waitForRunJobsCleared();
+    } finally {
+      DefaultResourceLoader.prototype.reload = originalReload;
+    }
+    const requestId = requestIdOf(sentMessages);
+    const state = getProgressState(requestId);
+    expect(state?.status).toBe("cancelled");
+    expect(state?.errorText).toBe(expected);
+    expect(sentMessages).toHaveLength(1);
+  },
+);
 
 test("/run success sends final result message with raw subagent summary", async () => {
   const sentMessages: SendMessageArg[] = [];

@@ -26,56 +26,54 @@ test("hasSubagentFailed is false when outcome is set, even with detectMessageErr
     { role: "toolResult", content: [], isError: true },
   ] as unknown as Message[];
   expect(detectMessageError(messages)).toBe(true);
-  expect(
-    hasSubagentFailed({
-      agent: "test",
-      agentSource: "user",
-      task: "task",
-      exitCode: 0,
-      stopReason: "toolUse",
-      outcome: "Task complete.",
-      messages,
-      stderr: "",
-      finalOutput: "",
-      usage: {
-        input: 0,
-        output: 0,
-        cacheRead: 0,
-        cacheWrite: 0,
-        cost: 0,
-        contextTokens: 0,
-        turns: 0,
-      },
-    }),
-  ).toBe(false);
+  const result: SingleResult = {
+    agent: "test",
+    agentSource: "user",
+    task: "task",
+    exitCode: 0,
+    stopReason: "toolUse",
+    outcome: "Task complete.",
+    messages,
+    stderr: "",
+    finalOutput: "",
+    usage: {
+      input: 0,
+      output: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      cost: 0,
+      contextTokens: 0,
+      turns: 0,
+    },
+  };
+  expect(hasSubagentFailed(result)).toBe(false);
 });
 
 test("hasSubagentFailed is false when outcome is set despite non-zero exitCode", () => {
   const messages = [
     { role: "assistant", content: [{ type: "text", text: "done" }] },
   ] as unknown as Message[];
-  expect(
-    hasSubagentFailed({
-      agent: "test",
-      agentSource: "user",
-      task: "task",
-      exitCode: 1,
-      stopReason: "stop",
-      outcome: "Completed anyway.",
-      messages,
-      stderr: "",
-      finalOutput: "",
-      usage: {
-        input: 0,
-        output: 0,
-        cacheRead: 0,
-        cacheWrite: 0,
-        cost: 0,
-        contextTokens: 0,
-        turns: 0,
-      },
-    }),
-  ).toBe(false);
+  const result: SingleResult = {
+    agent: "test",
+    agentSource: "user",
+    task: "task",
+    exitCode: 1,
+    stopReason: "stop",
+    outcome: "Completed anyway.",
+    messages,
+    stderr: "",
+    finalOutput: "",
+    usage: {
+      input: 0,
+      output: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      cost: 0,
+      contextTokens: 0,
+      turns: 0,
+    },
+  };
+  expect(hasSubagentFailed(result)).toBe(false);
 });
 
 test("detectMessageError is true when error follows the final assistant message", () => {
@@ -215,8 +213,23 @@ describe("getResultTerminalStatus", () => {
       result: { exitCode: 0, verdict: "failed", outcome: "ignored" },
       expected: "error",
     },
+    {
+      name: "failed verdict with an aborted stop reason",
+      result: { exitCode: 0, verdict: "failed", stopReason: "aborted" },
+      expected: "error",
+    },
     { name: "no verdict clean", result: { exitCode: 0 }, expected: "success" },
     { name: "no verdict failed", result: { exitCode: 1 }, expected: "error" },
+    {
+      name: "no verdict failed with a blank outcome",
+      result: { exitCode: 1, outcome: " \n" },
+      expected: "error",
+    },
+    {
+      name: "no verdict clean with a blank errorMessage",
+      result: { exitCode: 0, errorMessage: " \n" },
+      expected: "success",
+    },
     {
       name: "no verdict aborted",
       result: { exitCode: 0, stopReason: "aborted" },
