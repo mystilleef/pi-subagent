@@ -15,12 +15,15 @@ import {
   actionPiece,
   describeActivity,
 } from "../progress/activity-display.js";
-import { clipDisplayPieces, ELLIPSIS } from "../progress/display-pieces.js";
+import {
+  clipDisplayPieces,
+  ELLIPSIS,
+  SEGMENT_SEPARATOR,
+} from "../progress/display-pieces.js";
 import { styleRunningActivity } from "../progress/progress.js";
 import {
   formatLiveElapsed,
   identityPieces,
-  SEGMENT_SEPARATOR,
 } from "../progress/progress-format.js";
 import {
   type LatestBatchProgressSnapshot,

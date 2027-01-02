@@ -1,10 +1,10 @@
 import type { Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
 import type { MarkdownTheme } from "@earendil-works/pi-tui";
-import type { DisplayPiece } from "../progress/display-pieces.js";
 import {
-  formatStatusCount,
+  type DisplayPiece,
   SEGMENT_SEPARATOR,
-} from "../progress/progress-format.js";
+} from "../progress/display-pieces.js";
+import { formatStatusCount } from "../progress/progress-format.js";
 import {
   type ProgressStatus,
   STATUS_BG,

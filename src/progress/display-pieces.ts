@@ -39,6 +39,9 @@ export const SPACE: DisplayPiece = { role: "plain", text: " " };
 
 export const ELLIPSIS = "\u2026";
 
+/** Separator between inline display segments on cards, footers, and boards. */
+export const SEGMENT_SEPARATOR = " \u00b7 ";
+
 const graphemeSegmenter = new Intl.Segmenter(undefined, {
   granularity: "grapheme",
 });

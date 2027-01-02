@@ -4,6 +4,7 @@ import type { AgentScope } from "../agent/agents.js";
 import {
   clipDisplayPieces,
   type DisplayPiece,
+  SEGMENT_SEPARATOR,
 } from "../progress/display-pieces.js";
 import {
   type DescendantTallyOptions,
@@ -14,7 +15,6 @@ import {
   formatDisplayIdentity,
   formatUsageTreePieces,
   hasDescendants,
-  SEGMENT_SEPARATOR,
 } from "../progress/progress-format.js";
 import type { ProgressStatus } from "../progress/progress-state.js";
 import { plural } from "../shared/plural.js";

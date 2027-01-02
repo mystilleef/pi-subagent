@@ -16,9 +16,8 @@ import {
   type TuiMouseEventResult,
   truncateToWidth,
 } from "@earendil-works/pi-tui";
-import { ELLIPSIS } from "../progress/display-pieces.js";
+import { ELLIPSIS, SEGMENT_SEPARATOR } from "../progress/display-pieces.js";
 import { renderProgressBox } from "../progress/progress.js";
-import { SEGMENT_SEPARATOR } from "../progress/progress-format.js";
 import {
   getLatestBatchProgressStates,
   getSettledAt,

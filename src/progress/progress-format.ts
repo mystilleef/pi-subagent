@@ -19,8 +19,12 @@ import {
   computeSubtreeRollup,
 } from "../shared/usage-accounting.js";
 import { serializeUsageSnapshot } from "../shared/usage-snapshot.js";
-import { isSafePositiveInteger } from "../shared/usage-validation.js";
-import { type DisplayPiece, SPACE } from "./display-pieces.js";
+import { isSafePositiveInteger } from "../shared/value-guards.js";
+import {
+  type DisplayPiece,
+  SEGMENT_SEPARATOR,
+  SPACE,
+} from "./display-pieces.js";
 import {
   type ProgressStatus,
   STATUS_COUNT_ORDER,
@@ -199,9 +203,6 @@ export function renderToolActivity(
   if (SENSITIVE_PATTERN.test(result)) return REDACTED_PLACEHOLDER;
   return result;
 }
-
-/** Separator between inline display segments on cards, footers, and boards. */
-export const SEGMENT_SEPARATOR = " \u00b7 ";
 
 function isUsableTimestamp(value: number): boolean {
   return Number.isFinite(value) && value >= 0;
