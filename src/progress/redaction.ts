@@ -17,7 +17,7 @@ const nextSensitiveAssignmentGuard = (quoteRef: string) =>
   String.raw`(?![;&]+\s*(${QUOTE_DELIMITER})?${SENSITIVE_KEY_SOURCE}${quoteRef}\s*[:=])`;
 const SINGLE_LINE_QUOTED_REST = String.raw`(?:(?!\2)(?:\\.|[^\\\r\n]))*\2`;
 const MULTILINE_QUOTED_REST = String.raw`(?!\s)(?:(?!\2)(?:\\[\s\S]|[^\\]))*\2(?=\s|$)`;
-const QUOTED_ASSIGNMENT_VALUE = String.raw`(${QUOTE_DELIMITER})(?:${SINGLE_LINE_QUOTED_REST}|${MULTILINE_QUOTED_REST})`;
+const QUOTED_ASSIGNMENT_VALUE = `(${QUOTE_DELIMITER})(?:${SINGLE_LINE_QUOTED_REST}|${MULTILINE_QUOTED_REST})`;
 const QUOTED_ASSIGNMENT_TAIL_ATOM = String.raw`(?:\\.|${ESCAPED_WORD_JOIN}|"(?:\\.|[^"\\\s])*"|'(?:\\.|[^'\\\s])*'|\x60(?:\\.|[^\x60\\\s])*\x60|,(?=[^\s\\"'\x60(){}[\]])|[^\s"'\x60\\|<>(){}[\],;&]|[;&]+)`;
 const UNQUOTED_ASSIGNMENT_ATOM = String.raw`(?:${ESCAPED_WORD_JOIN}|[;&]+|[{[][^\s;&]*|[^\s;&])`;
 const SENSITIVE_ASSIGNMENT_PATTERN = new RegExp(
