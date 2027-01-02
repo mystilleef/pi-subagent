@@ -43,14 +43,76 @@ test("feedback summary ignores stale parent content text", () => {
   expect(getFeedbackSummaryText(toolResult)).toBe("(no output)");
 });
 
-test("createSubagentError prefers final output over the generic tool failure message", () => {
-  const error = createSubagentError(
-    makeSingleResult({
+test.each([
+  {
+    name: "prefers final output over the generic tool failure message",
+    overrides: {
       finalOutput: "partial body",
       errorMessage: TOOL_RESULT_FAILED_MESSAGE,
-    }),
-  );
-  expect(error.message).toBe("Agent failed: partial body");
+    },
+    expected: "Agent failed: partial body",
+  },
+  {
+    name: "prefers crash stderr over final output",
+    overrides: {
+      exitCode: 1,
+      finalOutput: "partial body",
+      stderr: "crash report",
+    },
+    expected: "Agent failed: crash report",
+  },
+  {
+    name: "prefers crash stderr over the generic tool failure message",
+    overrides: {
+      exitCode: 1,
+      finalOutput: "partial body",
+      errorMessage: TOOL_RESULT_FAILED_MESSAGE,
+      stderr: "crash report",
+    },
+    expected: "Agent failed: crash report",
+  },
+  {
+    name: "prefers a specific error message over crash stderr",
+    overrides: {
+      exitCode: 1,
+      errorMessage: "provider down",
+      stderr: "crash report",
+    },
+    expected: "Agent failed: provider down",
+  },
+  {
+    name: "prefers final output over blank crash stderr",
+    overrides: { exitCode: 1, finalOutput: "partial body", stderr: " \n" },
+    expected: "Agent failed: partial body",
+  },
+  {
+    name: "prefers final output over stderr after a clean exit",
+    overrides: { finalOutput: "partial body", stderr: "startup warning" },
+    expected: "Agent failed: partial body",
+  },
+  {
+    name: "skips a blank error message",
+    overrides: { finalOutput: "partial body", errorMessage: " \n" },
+    expected: "Agent failed: partial body",
+  },
+  {
+    name: "prefixes crash stderr with the stop reason",
+    overrides: { exitCode: 1, stopReason: "error", stderr: "crash report" },
+    expected: "Agent error: crash report",
+  },
+  {
+    name: "reports the generic tool failure message when no text remains",
+    overrides: { exitCode: 1, errorMessage: TOOL_RESULT_FAILED_MESSAGE },
+    expected: `Agent failed: ${TOOL_RESULT_FAILED_MESSAGE}`,
+  },
+  {
+    name: "reports no output when a crash leaves no text",
+    overrides: { exitCode: 7, finalOutput: "", stderr: "" },
+    expected: "Agent failed: (no output)",
+  },
+])("createSubagentError $name", ({ overrides, expected }) => {
+  const error = createSubagentError(makeSingleResult(overrides));
+  expect(error.message).toBe(expected);
 });
 
 test("sanitizeDetailsForDisplay redacts sensitive debug message content", () => {

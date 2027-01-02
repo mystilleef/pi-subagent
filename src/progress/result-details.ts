@@ -41,7 +41,10 @@ export function createSubagentError(result: SingleResult): Error {
       : `Agent ${result.stopReason || "failed"}: ${errorMessage}`;
     return new Error(message);
   }
+  const crashOutput =
+    result.exitCode !== 0 && result.stderr.trim() ? result.stderr : "";
   const msg =
+    crashOutput ||
     formatted ||
     result.stderr ||
     errorMessage ||
