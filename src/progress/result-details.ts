@@ -13,7 +13,7 @@ import {
   TOOL_RESULT_FAILED_MESSAGE,
   type ToolActivity,
 } from "../shared/types.js";
-import { firstValidOrdinal } from "../shared/usage-validation.js";
+import { firstValidOrdinal } from "../shared/value-guards.js";
 import {
   extractProgressFromDetails,
   getProgressState,

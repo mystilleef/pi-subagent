@@ -10,7 +10,7 @@ import type {
   SubagentDetails,
   ToolActivity,
 } from "../shared/types.js";
-import { isPlainRecord } from "../shared/usage-validation.js";
+import { isPlainRecord } from "../shared/value-guards.js";
 
 export interface DetailsProgress {
   activityText?: string;

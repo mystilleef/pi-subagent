@@ -23,8 +23,8 @@ import type {
   UsageInstanceNode,
   UsageStats,
 } from "../shared/types.js";
-import { firstValidOrdinal } from "../shared/usage-validation.js";
 import { getResultTerminalStatus } from "../shared/utils.js";
+import { firstValidOrdinal } from "../shared/value-guards.js";
 import {
   makeMarkdownTheme,
   type SubagentTheme,

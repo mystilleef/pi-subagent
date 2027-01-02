@@ -1,4 +1,5 @@
-import { hasOnlyAllowedKeys, isPlainRecord } from "./usage-validation.js";
+import { hasOnlyAllowedKeys } from "./usage-validation.js";
+import { isPlainRecord } from "./value-guards.js";
 
 export const SUBAGENT_USAGE_ENTRY_TYPE = "subagent-usage";
 export const SUBAGENT_USAGE_ENTRY_VERSION = 1;

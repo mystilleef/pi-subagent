@@ -10,7 +10,7 @@ import {
   SUBAGENT_USAGE_ENTRY_VERSION,
 } from "../shared/usage-entry.js";
 import { serializeUsageSnapshot } from "../shared/usage-snapshot.js";
-import { isFiniteNonnegative } from "../shared/usage-validation.js";
+import { isFiniteNonnegative } from "../shared/value-guards.js";
 import {
   attachChildSubtree,
   queryInstanceUsage,

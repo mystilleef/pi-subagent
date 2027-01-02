@@ -10,7 +10,7 @@ import {
   computeSubtreeRollup,
   createAgentRollupMap,
 } from "./usage-accounting.js";
-import { isFiniteNonnegative } from "./usage-validation.js";
+import { isFiniteNonnegative } from "./value-guards.js";
 
 export const MAX_USAGE_SNAPSHOT_NODES = 50;
 

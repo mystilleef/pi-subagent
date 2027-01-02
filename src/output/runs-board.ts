@@ -14,7 +14,7 @@ import type {
   SessionUsageQueryResult,
   UsageInstanceNode,
 } from "../shared/types.js";
-import { isNonEmptyString } from "../shared/usage-validation.js";
+import { isNonEmptyString } from "../shared/value-guards.js";
 import { style } from "./semantic-style.js";
 import {
   createDescendantTally,

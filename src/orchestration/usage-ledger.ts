@@ -19,11 +19,13 @@ import {
   serializeUsageSnapshot,
 } from "../shared/usage-snapshot.js";
 import {
-  isFiniteNonnegative,
-  isNonEmptyString,
   validateSelfUsageFields,
   validateUsageTree,
 } from "../shared/usage-validation.js";
+import {
+  isFiniteNonnegative,
+  isNonEmptyString,
+} from "../shared/value-guards.js";
 
 const TERMINAL_STATUSES = new Set<string>([
   "success",
